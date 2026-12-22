@@ -1,0 +1,71 @@
+{
+  "name": "acedive",
+  "displayName": "ACEDive",
+  "version": "0.5.1",
+  "description": "文字或语音控制电脑，在屏幕上指路和圈画。",
+  "author": "ACEDive",
+  "settingsActions": [
+    {
+      "id": "open",
+      "title": "打开 ACEDive",
+      "kind": "command",
+      "command": "bin/ACEDive.exe",
+      "commandWindows": "bin/ACEDive.exe",
+      "args": [
+        "--panel"
+      ],
+      "resident": true
+    },
+    {
+      "id": "speech",
+      "title": "语音设置",
+      "kind": "command",
+      "command": "bin/ACEDive.exe",
+      "commandWindows": "bin/ACEDive.exe",
+      "args": [
+        "--speech-settings"
+      ],
+      "timeoutMs": 600000
+    },
+    {
+      "id": "probe",
+      "title": "测试看图定位",
+      "kind": "command",
+      "command": "bin/ACEDive.exe",
+      "commandWindows": "bin/ACEDive.exe",
+      "args": [
+        "--probe"
+      ]
+    }
+  ],
+  "userConfig": {
+    "model": {
+      "type": "string",
+      "title": "模型名称",
+      "default": "gpt-6.1-terra",
+      "description": "默认使用 ACECode 已保存的模型。填写自定义地址后改填模型 ID。"
+    },
+    "endpoint": {
+      "type": "string",
+      "title": "自定义接口地址",
+      "default": "",
+      "description": "留空沿用已保存模型。自定义接口使用单独的密钥。"
+    },
+    "protocol": {
+      "type": "string",
+      "title": "自定义协议",
+      "default": "responses",
+      "description": "responses 或 chat_completions"
+    },
+    "apiKey": {
+      "type": "string",
+      "title": "自定义 API Key",
+      "sensitive": true
+    },
+    "instructions": {
+      "type": "string",
+      "title": "自定义提示词",
+      "default": ""
+    }
+  }
+}

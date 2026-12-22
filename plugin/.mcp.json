@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "desktop": {
+      "type": "stdio",
+      "command": "${ACECODE_PLUGIN_ROOT}/bin/ACEDive.exe",
+      "args": [
+        "--mcp"
+      ],
+      "env": {
+        "ACECODE_PLUGIN_DATA": "${ACECODE_PLUGIN_DATA}",
+        "ACECODE_PLUGIN_OPTION_MODEL": "${user_config.model}",
+        "ACECODE_PLUGIN_OPTION_ENDPOINT": "${user_config.endpoint}",
+        "ACECODE_PLUGIN_OPTION_PROTOCOL": "${user_config.protocol}",
+        "ACECODE_PLUGIN_OPTION_APIKEY": "${user_config.apiKey}",
+        "ACECODE_PLUGIN_OPTION_INSTRUCTIONS": "${user_config.instructions}"
+      }
+    }
+  }
+}

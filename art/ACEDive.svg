@@ -1,0 +1,24 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="ACEDive">
+  <defs>
+    <linearGradient id="sky" x1="74" y1="38" x2="438" y2="476" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38D5F7"/><stop offset=".38" stop-color="#1687DA"/>
+      <stop offset=".70" stop-color="#2563EB"/><stop offset="1" stop-color="#082A52"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="150" y1="124" x2="286" y2="397" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF"/><stop offset="1" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="158" y1="153" x2="266" y2="397" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#CFFAFE"/><stop offset="1" stop-color="#67E8F9"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="20" y="20" width="472" height="472" rx="112"/></clipPath>
+    <path id="mark" d="M123 167C113 136 137 112 168 123L390 208C420 219 418 257 387 266L306 289Q292 293 288 307L265 387C256 418 218 419 207 390Z"/>
+    <clipPath id="pointer"><use xlink:href="#mark"/></clipPath>
+  </defs>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#sky)"/>
+  <g clip-path="url(#tile)">
+    <path d="M20 386C126 326 223 326 310 363C378 392 438 391 492 357V492H20Z" fill="#020617" opacity=".12"/>
+  </g>
+  <use xlink:href="#mark" transform="translate(0 9)" fill="#032457" opacity=".16"/>
+  <use xlink:href="#mark" fill="url(#arrow)"/>
+  <g clip-path="url(#pointer)"><path d="M152 151L297 298L261 450L199 435L239 315Q242 305 236 295Z" fill="url(#edge)"/></g>
+</svg>

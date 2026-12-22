@@ -1,0 +1,25 @@
+**/bin/
+**/obj/
+dist/
+.artifacts/
+*.user
+*.pfx
+.env
+.env.*
+!.env.example
+.vs/
+__pycache__/
+.venv/
+*.pyc
+node_modules/
+
+# Local verification, credentials and speech assets
+/VERIFICATION.md
+api-key.txt
+speech.json
+preferences.json
+*.pem
+*.key
+*.wav
+*.safetensors
+*.gguf
