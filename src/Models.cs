@@ -118,11 +118,18 @@ internal static class Profiles
     public static List<string> AccountNames() =>
         ACEDive.Account.Shared.Current?.VisionModels.Select(AccountName).ToList() ?? [];
 
+    // The entry a choice stands for, so the menu can mark it.
+    public static string Active(string name)
+    {
+        try { return Resolve(name).Name; }
+        catch (DiveError) { return name; }
+    }
+
     public static List<string> Names()
     {
         var result = new List<string>();
         // List the default only when there is a connection for it.
-        try { Resolve(DefaultName); result.Add(DefaultName); }
+        try { if (!Resolve(DefaultName).Account) result.Add(DefaultName); }
         catch (DiveError) { }
         if (!Custom)
         {
@@ -149,8 +156,14 @@ internal static class Profiles
         }
         if (Custom) return Connect(name, name, Option("endpoint"),
             Option("protocol") is { Length: > 0 } api ? api : "responses", Option("apiKey"));
-        using var doc = Saved();
-        return ResolveSaved(doc, name);
+        try
+        {
+            using var doc = Saved();
+            return ResolveSaved(doc, name);
+        }
+        // The default model needs no choice when the account has it.
+        catch (DiveError) when (name == TerraId && AccountNames().Contains(AccountName(TerraId)))
+        { return Resolve(AccountName(TerraId)); }
     }
 
     internal static Model ResolveSaved(JsonDocument doc, string name)

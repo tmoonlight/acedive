@@ -76,10 +76,11 @@ public partial class Panel
         menu.Items.Add(title);
         var models = new MenuItem { Header="模型", IsEnabled=!Active };
         var owned=Profiles.AccountNames();
+        string active=Profiles.Active(settings.Model);
         foreach (string name in owned.Concat(Profiles.Names().Except(owned)))
         {
             if (models.Items.Count>0 && models.Items.Count==owned.Count) models.Items.Add(new Separator());
-            var choice = new MenuItem { Header=new TextBlock { Text=Profiles.Label(name) },IsChecked=name==settings.Model };
+            var choice = new MenuItem { Header=new TextBlock { Text=Profiles.Label(name) },IsChecked=name==active };
             choice.Click+=(_,_)=>Change(settings with { Model=name });
             models.Items.Add(choice);
         }

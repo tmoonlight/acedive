@@ -343,6 +343,21 @@ internal static partial class Tests
                 var terra=login with { Models=[..login.Models!,new(Profiles.TerraId,true)] };
                 (Preferences.Load() with { Model=Profiles.TerraId }).Save();
                 Check(Preferences.UseAccount(terra).Model==Profiles.AccountName(Profiles.TerraId),"Terra from the account first");
+                // 插件模式第一次打开时还没有自己的选择，默认就是 6.1 Terra。账号里有就直接用，菜单里不重复列出。
+                string before2=f.Server.Models;
+                f.Server.Models=before2.Replace("[{","[{\"id\":\"gpt-6.1-terra\"},{");
+                await Account.Shared.Sync(default);
+                Check(Profiles.Resolve(Profiles.TerraId) is { Account:true,Key:"" } fromAccount &&
+                      fromAccount.Name==Profiles.AccountName(Profiles.TerraId),"default Terra comes from the account");
+                Check(Profiles.Names().Count(n=>Profiles.Label(n)==Profiles.TerraId)==1,"list Terra once");
+                // ACECode 里保存了可用的 Terra 时，仍用保存的那条，不动账号余额。
+                File.WriteAllText(Path.Combine(f.Folder.FullName,"config.json"),"""
+                    {"saved_models":[{"name":"mine","model":"gpt-6.1-terra","provider":"openai","api_protocol":"responses","base_url":"https://desktop.invalid/v1","api_key":"fixture-only"}]}
+                    """);
+                Check(Profiles.Resolve(Profiles.TerraId) is { Account:false,Key:"fixture-only" },"a saved Terra goes first");
+                File.WriteAllText(Path.Combine(f.Folder.FullName,"config.json"),"""{"saved_models":[]}""");
+                f.Server.Models=before2;
+                await Account.Shared.Sync(default);
                 (Preferences.Load() with { Model=name }).Save();
                 Check(Preferences.UseAccount(login).Model==name,"keep a working choice");
             }
