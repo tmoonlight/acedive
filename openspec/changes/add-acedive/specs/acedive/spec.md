@@ -23,6 +23,15 @@ After the user submits a goal, the companion SHALL execute routine actions witho
 #### Scenario: Stale target
 - **WHEN** the displayed target or foreground owner changes before a click
 - **THEN** discard the stale click and re-observe automatically for recoverable changes before sending any input
+#### Scenario: Unrelated motion
+- **WHEN** a video, clock or caret changes pixels the action does not depend on
+- **THEN** execute the action without another model request
+#### Scenario: Animated target
+- **WHEN** the target itself keeps changing and the model selects the same action again on a newer image
+- **THEN** execute it once, provided that the window, focus and hit checks still hold
+#### Scenario: Application-driven window change
+- **WHEN** an application opens a window or moves focus while no user input occurred and nothing was sent
+- **THEN** re-observe within the retry bound and never send the previous coordinates or text to the new window
 #### Scenario: Bounded re-observation
 - **WHEN** the target remains unstable
 - **THEN** retries SHALL be bounded, share the model budget and stop without replaying the stale action
@@ -160,3 +169,37 @@ The local Qwen service SHALL distinguish browser status checks from transcriptio
 - **WHEN** the microphone is delivering samples but the primary detector remains weak after prolonged idle
 - **THEN** refresh idle detector state and allow sustained voiced sounds that stand out from recent background to open a segment
 - **AND** do not trigger on an isolated pulse, an unchanging tone, or stationary background noise
+
+### Requirement: Account models
+ACEDive SHALL sign in to the ACECode account as its own device and offer the image-capable account models beside saved profiles.
+#### Scenario: Sign in
+- **WHEN** the user approves the browser authorization started from the panel or the plugin settings
+- **THEN** store the credentials encrypted for the current Windows user and list the account models
+- **AND** never read, renew or revoke the login that belongs to ACECode
+#### Scenario: Usable default
+- **WHEN** the current model cannot be resolved after signing in
+- **THEN** select the account default and show it, otherwise keep the existing choice
+#### Scenario: Token renewal
+- **WHEN** the access token expires or is refused by the model endpoint
+- **THEN** renew once under a cross-process lock and resend the request once, without interrupting a renewal when the task is stopped
+#### Scenario: Credential scope
+- **WHEN** a request goes to any address other than the account endpoint
+- **THEN** it SHALL NOT carry the account token
+
+### Requirement: Several actions per reply
+ACEDive SHALL execute up to 8 actions from one model reply in order, and SHALL check each against the current screen right before sending it.
+
+#### Scenario: A later action no longer fits
+- **WHEN** an earlier action opens a window over the next click target
+- **THEN** the remaining actions are not sent and the model receives a new image with the list of executed actions
+
+#### Scenario: User input during a batch
+- **WHEN** the user moves the mouse or types between two actions
+- **THEN** the task ends and no further action is sent
+
+### Requirement: Replies on the desktop
+ACEDive SHALL show answers, results and questions as text on the shared screen, and SHALL keep them out of screenshots sent to the model.
+
+#### Scenario: Question
+- **WHEN** the model asks the user something and the user starts typing
+- **THEN** the question stays visible and the next request includes that exchange

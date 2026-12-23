@@ -1,7 +1,7 @@
 {
   "name": "acedive",
   "displayName": "ACEDive",
-  "version": "0.5.1",
+  "version": "0.7.0",
   "description": "文字或语音控制电脑，在屏幕上指路和圈画。",
   "author": "ACEDive",
   "settingsActions": [
@@ -15,6 +15,17 @@
         "--panel"
       ],
       "resident": true
+    },
+    {
+      "id": "login",
+      "title": "登录 ACECode 账号",
+      "kind": "command",
+      "command": "bin/ACEDive.exe",
+      "commandWindows": "bin/ACEDive.exe",
+      "args": [
+        "--login"
+      ],
+      "timeoutMs": 600000
     },
     {
       "id": "speech",

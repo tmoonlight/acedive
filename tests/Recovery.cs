@@ -30,7 +30,7 @@ internal static partial class Tests
         Check(!probed.Matches(popup with { Surface=new Surface(5,new(p.X,p.Y,40,40)) }),"popup moved");
         Check(!view.Matches(taskbar with { Position=p }),"outside taskbar");
         Check(!(view with { Probe=desktop }).Matches(popup),"popup appeared");
-        Check(!view.IsCurrent(view with { OwnerBounds=new(50,30,80,80) },click),"geometry invalidates coordinate");
+        Check(view.Compare(view with { OwnerBounds=new(50,30,80,80) },click)==Drift.Place,"geometry invalidates coordinate");
     }
 
     // The popup has no EnumWindows entry. Only the extra point probe can
@@ -58,14 +58,15 @@ internal static partial class Tests
                 Probe=inspect is Point p ? Popup(p) : null
             });
         }
-        public bool TrySend(View before,View fresh,Step step,uint input,CancellationToken token)
+        public Drift TrySend(View before,View fresh,Step step,uint input,bool confirmed,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var hit=Popup(before.Location(step));
-            if (!before.IsCurrent(fresh,step) || !before.Matches(hit) || !fresh.Matches(hit)) return false;
+            var drift=View.Check(before,fresh,step,confirmed,()=>new(true,before.OwnerBounds,4,hit));
+            if (drift!=Drift.None) return drift;
             Delivered.Add(hit.Position);
             if (Partial) throw new DiveError("partial");
-            return true;
+            return Drift.None;
         }
         public Task<Step> Next(Model model,string goal,string history,bool guide,Frame frame,CancellationToken token)
         {
@@ -104,7 +105,15 @@ internal static partial class Tests
             var resumed=await moving.Execute(m);
             Check(resumed.Step.Action=="done" && moving.Delivered.Count==1,"resume after stabilization");
         }
-        foreach (var variant in new[]{"takeover","cancel","owner","partial","budget"})
+        // 重新定位期间前台又换了一次窗口：没有用户输入，也没发出过动作，应按新画面继续。
+        var switched=new PopupScenario { ChangeOwner=true };
+        using (var m=new Mission(Fake,switched.Current(),false))
+        {
+            var result=await switched.Execute(m);
+            Check(result.Step.Action=="done" && switched.Delivered.Count==1 && switched.Delivered[0]==new Point(-236,363),
+                "app window opened while relocating");
+        }
+        foreach (var variant in new[]{"takeover","cancel","partial","budget"})
         {
             var test=new PopupScenario();
             using var m=new Mission(Fake,test.Current(),false);
@@ -112,7 +121,6 @@ internal static partial class Tests
             {
                 case "takeover": test.OnRetry=()=>test.Input++; break;
                 case "cancel": test.OnRetry=m.Cancel.Cancel; break;
-                case "owner": test.ChangeOwner=true; break;
                 case "partial": test.Partial=true; break;
                 case "budget": m.Requests=Runner.Budget-1; break;
             }
@@ -122,7 +130,6 @@ internal static partial class Tests
             {
                 Check(variant switch {
                     "takeover"=>ex.Message.Contains("让出"),
-                    "owner"=>ex.Message.Contains("前台"),
                     "budget"=>m.Requests==Runner.Budget && ex.Message.Contains("上限"),
                     "partial"=>ex.Message=="partial",
                     _=>false

@@ -8,9 +8,13 @@ internal static class MarkerBounds
 {
     public static Rectangle? Find(Frame image, Point at)
     {
-        if (image.Png.Length == 0) return null;
-        using var stream = new MemoryStream(image.Png);
-        using var pixels = new Bitmap(stream);
+        var data = image.Pixels;
+        if (data.Length == 0) return null;
+        Color At(int x,int y)
+        {
+            int i=(y*image.Width+x)*3;
+            return Color.FromArgb(data[i+2],data[i+1],data[i]);
+        }
         int left = Math.Max(0,at.X-180), right = Math.Min(image.Width-1,at.X+180);
         int top = Math.Max(0,at.Y-72), bottom = Math.Min(image.Height-1,at.Y+72);
         var palette = new Dictionary<int,int>();
@@ -18,7 +22,7 @@ internal static class MarkerBounds
         for (int j=Math.Max(top,at.Y-13); j<=Math.Min(bottom,at.Y+13); j+=2)
             for (int i=Math.Max(left,at.X-16); i<=Math.Min(right,at.X+16); i+=2)
             {
-                int color=pixels.GetPixel(i,j).ToArgb();
+                int color=At(i,j).ToArgb();
                 palette[color]=palette.GetValueOrDefault(color)+1;
                 samples++;
             }
@@ -28,7 +32,7 @@ internal static class MarkerBounds
         var fill = Color.FromArgb(mode.Key);
         bool Matches(int x,int y)
         {
-            var v=pixels.GetPixel(x,y);
+            var v=At(x,y);
             return Math.Abs(fill.R-v.R)+Math.Abs(fill.G-v.G)+Math.Abs(fill.B-v.B) < 24;
         }
         var queue=new Queue<Point>();

@@ -17,19 +17,43 @@ internal sealed record View(Target Owner, Rectangle Bounds, nint Focus, Frame Im
     public Hit? Probe { get; init; }
     public Point Location(Step step) => Image.Map(step.Target ?? throw new DiveError("缺少操作位置"), Bounds);
 
-    // Only stale pointer proposals are recoverable. A change of owner or
-    // keyboard focus must never turn into a request to type in another window.
-    public bool IsCurrent(View now, Step step)
+    // Everything here is recoverable: nothing has been sent, so the runner may
+    // look again and ask the model. It never re-aims or re-types by itself.
+    public Drift Compare(View now, Step step)
     {
-        if (Owner != now.Owner || Bounds != now.Bounds)
-            throw new DiveError("窗口或位置已变化，请重新观察");
-        if (step.Action is "key" or "type" && (Focus == 0 || Focus != now.Focus))
-            throw new DiveError("输入焦点已变化，请重新观察");
-        bool valid = OwnerBounds == now.OwnerBounds &&
-            Stopwatch.GetElapsedTime(ObservedAt) <= TimeSpan.FromSeconds(90) &&
-            SameContent(Image, now.Image, step.Target);
-        if (!valid && step.Target == null) throw new DiveError("画面已变化，请重新观察");
-        return valid;
+        if (Bounds != now.Bounds) throw new DiveError("屏幕已切换");
+        // An app may open, close or move a window while the model is thinking.
+        if (Owner != now.Owner || OwnerBounds != now.OwnerBounds ||
+            Stopwatch.GetElapsedTime(ObservedAt) > TimeSpan.FromSeconds(90)) return Drift.Place;
+        if (step.Target is Point spot)
+            return Picture.SameSpot(Image,now.Image,spot) ? Drift.None : Drift.Picture;
+        if (!step.Writes) return Drift.None;
+        if (Focus != now.Focus) return Drift.Place;
+        return Picture.SameScene(Image,now.Image,Image.Locate(OwnerBounds,Bounds)) ? Drift.None : Drift.Picture;
+    }
+
+    // For the timing record: which of the checks above said no.
+    internal string Why(View now,Drift drift) => drift switch
+    {
+        Drift.None => "ok",
+        Drift.Picture => "picture",
+        _ when Owner!=now.Owner => "window",
+        _ when OwnerBounds!=now.OwnerBounds => "moved",
+        _ when Focus!=now.Focus => "focus",
+        _ => "late"
+    };
+
+    // The single verdict before input, shared with the offline scenarios. The
+    // caller vetoes user input separately, after the live state was sampled.
+    internal static Drift Check(View seen,View fresh,Step step,bool confirmed,Func<Live> sample)
+    {
+        var drift=seen.Compare(fresh,step);
+        if (drift==Drift.Place || (drift==Drift.Picture && !confirmed)) return drift;
+        var live=sample();
+        bool holds=live.Foreground && live.OwnerBounds==seen.OwnerBounds &&
+            (step.Target==null ? live.Focus==fresh.Focus
+                               : live.Hit is Hit hit && seen.Matches(hit) && fresh.Matches(hit));
+        return holds ? Drift.None : Drift.Place;
     }
 
     internal bool Matches(Hit live)
@@ -44,39 +68,13 @@ internal sealed record View(Target Owner, Rectangle Bounds, nint Focus, Frame Im
             ? recorded==surface
             : Probe is Hit probe && probe.Handle==live.Handle && probe.Surface==surface;
     }
-
-    // Sample the whole window and every pixel near the intended hit. Ignore tiny raster noise.
-    internal static bool SameContent(Frame before, Frame after, Point? hit)
-    {
-        if (before.Width != after.Width || before.Height != after.Height) return false;
-        if (before.Png.AsSpan().SequenceEqual(after.Png)) return true;
-        using var oldBytes = new MemoryStream(before.Png);
-        using var newBytes = new MemoryStream(after.Png);
-        using var oldImage = new Bitmap(oldBytes);
-        using var newImage = new Bitmap(newBytes);
-        bool Diff(int x, int y)
-        {
-            var a = oldImage.GetPixel(x, y);
-            var b = newImage.GetPixel(x, y);
-            return Math.Abs(a.R-b.R) + Math.Abs(a.G-b.G) + Math.Abs(a.B-b.B) > 48;
-        }
-        if (hit is Point p)
-        {
-            int changes = 0;
-            for (int y = Math.Max(0,p.Y-18); y <= Math.Min(p.Y+18,before.Height-1); y++)
-                for (int x = Math.Max(0,p.X-18); x <= Math.Min(p.X+18,before.Width-1); x++)
-                    if (Diff(x,y) && ++changes > 8) return false;
-        }
-        int diff = 0, count = 0;
-        for (int y = 0; y < before.Height; y += 6)
-            for (int x = 0; x < before.Width; x += 6)
-            {
-                count++;
-                if (Diff(x,y)) diff++;
-            }
-        return diff <= Math.Max(2, count / 350);
-    }
 }
+
+// Place: another window, focus or geometry. Picture: same place, different pixels.
+// Only the latter can be settled by the model choosing the same step again.
+internal enum Drift { None, Picture, Place }
+
+internal readonly record struct Live(bool Foreground,Rectangle? OwnerBounds,nint Focus,Hit? Hit);
 
 internal readonly record struct Surface(uint Pid, Rectangle Bounds);
 
@@ -96,6 +94,8 @@ internal static class Desktop
     [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Time; }
 
 
+    [DllImport("user32")] private static extern nint GetDC(nint hwnd);
+    [DllImport("user32")] private static extern int ReleaseDC(nint hwnd,nint dc);
     [DllImport("user32")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32")] private static extern bool IsIconic(nint hwnd);
     [DllImport("user32")] private static extern bool GetWindowRect(nint hwnd, out Rect rect);
@@ -131,7 +131,24 @@ internal static class Desktop
     }
 
     internal static Target Front() => ExternalTarget(GetForegroundWindow())
-        ?? throw new DiveError("请切回桌面后重试");
+        ?? throw new Unsettled("请切回桌面后重试");
+
+    // Null while Windows is handing the foreground from one window to another.
+    internal static (nint,Rectangle)? Stage()
+    {
+        nint h=GetForegroundWindow();
+        return h!=0 && GetWindowRect(h,out var r) ? (h,Rectangle.FromLTRB(r.L,r.T,r.R,r.B)) : null;
+    }
+
+    internal static Live Sample(View seen,Step step)
+    {
+        Rectangle? bounds=null;
+        try { bounds=Bounds(seen.Owner); }
+        catch (Unsettled) { }
+        return new Live(Foreground(seen.Owner),bounds,
+            step.Target==null ? Focus(seen.Owner) : 0,
+            step.Target==null ? null : HitAt(seen.Location(step)));
+    }
 
     internal static void ReturnFocus(nint panel,Target? previous)
     {
@@ -148,10 +165,13 @@ internal static class Desktop
         if (!GetWindowRect(h, out var r) || !IsWindowVisible(h) || IsIconic(h) ||
             GetWindowThreadProcessId(h, out uint pid) == 0 || pid != target.Pid || Class(h) != target.WindowClass ||
             (DwmGetWindowAttribute(h, 14, out int cloaked, 4) == 0 && cloaked != 0))
-            throw new DiveError("前台窗口已变更，请重试");
+            throw new Unsettled("前台窗口已变更，请重试");
         var bounds = Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
         return bounds;
     }
+
+    internal static Rectangle SurfaceBounds(nint h) =>
+        GetWindowRect(h,out var r) ? Rectangle.FromLTRB(r.L,r.T,r.R,r.B) : Rectangle.Empty;
 
     public static bool Foreground(Target window) => GetForegroundWindow() == window.Handle;
 
@@ -199,7 +219,38 @@ internal static class Desktop
     }
 
     private const uint ExcludeFromCapture=0x11;
+    // Our own windows that must not show up in a screenshot, besides the panel.
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<nint,bool> Hidden=new();
     private static readonly object captureLock=new();
+
+    [DllImport("gdi32")] private static extern bool StretchBlt(nint target,int x,int y,int width,int height,
+        nint source,int fromX,int fromY,int fromWidth,int fromHeight,uint operation);
+
+    // A coarse copy that is only compared with the next one and never sent. The
+    // panel animates while it waits, so its area is blanked.
+    internal static byte[]? Glance(nint panel)
+    {
+        const int w=160,h=90;
+        if (Stage() is not (_,Rectangle area) || area.Width<=0 || area.Height<=0) return null;
+        using var image=new Bitmap(w,h,PixelFormat.Format32bppRgb);
+        using (var graphics=Graphics.FromImage(image))
+        {
+            nint screen=GetDC(0), target=graphics.GetHdc();
+            try { StretchBlt(target,0,0,w,h,screen,area.Left,area.Top,area.Width,area.Height,0xcc0020); }
+            finally { graphics.ReleaseHdc(target); ReleaseDC(0,screen); }
+            foreach (nint own in Hidden.Keys.Append(panel)) if (GetWindowRect(own,out var r))
+                graphics.FillRectangle(Brushes.Gray,Rectangle.FromLTRB((r.L-area.Left)*w/area.Width-1,(r.T-area.Top)*h/area.Height-1,
+                    (r.R-area.Left)*w/area.Width+2,(r.B-area.Top)*h/area.Height+2));
+        }
+        var data=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
+        try
+        {
+            var pixels=new byte[w*h*4];
+            Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+            return pixels;
+        }
+        finally { image.UnlockBits(data); }
+    }
 
     internal static Frame Snapshot(Rectangle rect,nint panel)
     {
@@ -211,22 +262,26 @@ internal static class Desktop
         using (var graphics = Graphics.FromImage(image))
         lock (captureLock)
         {
-            bool excluded=OperatingSystem.IsWindowsVersionAtLeast(10,0,19041) &&
-                SetWindowDisplayAffinity(panel,ExcludeFromCapture);
+            bool able=OperatingSystem.IsWindowsVersionAtLeast(10,0,19041);
+            var excluded=new List<nint>();
+            var covered=new List<nint>();
+            foreach (nint own in Hidden.Keys.Append(panel))
+                (able && SetWindowDisplayAffinity(own,ExcludeFromCapture) ? excluded : covered).Add(own);
             try
             {
                 DwmFlush();
                 graphics.CopyFromScreen(rect.Location,Point.Empty,rect.Size,CopyPixelOperation.SourceCopy);
-                if (!excluded)
+                // Older compositors: cover only our windows in the memory copy.
+                foreach (nint own in covered)
                 {
-                    // Older compositors: cover only the panel in the memory copy.
-                    if (!GetWindowRect(panel,out var r)) throw new DiveError("浮窗已关闭");
-                    graphics.FillRectangle(Brushes.LightGray,r.L-rect.Left,r.T-rect.Top,r.R-r.L,r.B-r.T);
+                    if (GetWindowRect(own,out var r))
+                        graphics.FillRectangle(Brushes.LightGray,r.L-rect.Left,r.T-rect.Top,r.R-r.L,r.B-r.T);
+                    else if (own==panel) throw new DiveError("浮窗已关闭");
                 }
             }
             finally
             {
-                if (excluded) SetWindowDisplayAffinity(panel,0);
+                foreach (nint own in excluded) SetWindowDisplayAffinity(own,0);
             }
         }
         return Frame.Encode(image);
@@ -262,8 +317,14 @@ internal interface IScreenSession
     Display Current();
     bool Connected(Display display);
     Task<View> Read(Display display,CancellationToken token,Point? inspect=null);
-    // False means the proposal expired before any input. Delivery failures throw.
-    bool TrySend(View previous,View fresh,Step step,uint input,CancellationToken token);
+    // Wait for windows opened or closed by the last action to stop moving.
+    Task Settle(CancellationToken token)=>Task.CompletedTask;
+    // Then wait for the page inside to finish drawing, before it is sent to the model.
+    Task Still(CancellationToken token)=>Task.CompletedTask;
+    // None means delivered. Anything else expired before any input was sent.
+    // Confirmed: the model chose this step twice in a row, on two fresh images.
+    // User input and delivery failures throw.
+    Drift TrySend(View previous,View fresh,Step step,uint input,bool confirmed,CancellationToken token);
 }
 
 internal sealed class ScreenSession(nint panel) : IScreenSession
@@ -283,12 +344,43 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
         finally { Desktop.SetWindowLongW(panel,exStyle,style); }
     }
 
-    public Task<View> Read(Display display,CancellationToken token,Point? inspect=null)
+    private readonly Calm calm=new();
+    public async Task Still(CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        Hit? probe = inspect is Point p && display.Area.Contains(p)
-            ? ThroughPanel(p,()=>Desktop.HitAt(p)) : null;
-        return Task.Run(()=>Capture(display,token,probe),token);
+        long start=Environment.TickCount64;
+        calm.Begin();
+        while (!calm.Add(await Task.Run(()=>Desktop.Glance(panel),token),Environment.TickCount64-start))
+            await Task.Delay(60,token);
+    }
+
+    // Moving content never settles, so watch the foreground window, not pixels.
+    public async Task Settle(CancellationToken token)
+    {
+        long now=Environment.TickCount64, since=now, end=now+1200;
+        var last=Desktop.Stage();
+        while (now<end)
+        {
+            await Task.Delay(45,token);
+            now=Environment.TickCount64;
+            var stage=Desktop.Stage();
+            if (stage==null || stage!=last) { last=stage; since=now; }
+            else if (now-since>=120) return;
+        }
+    }
+
+    public async Task<View> Read(Display display,CancellationToken token,Point? inspect=null)
+    {
+        long end=Environment.TickCount64+1500;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            Hit? probe = inspect is Point p && display.Area.Contains(p)
+                ? ThroughPanel(p,()=>Desktop.HitAt(p)) : null;
+            try { return await Task.Run(()=>Capture(display,token,probe),token); }
+            // A window changed hands during the copy. Nothing was observed yet.
+            catch (Unsettled) when (Environment.TickCount64<end) { }
+            await Task.Delay(90,token);
+        }
     }
 
     private View Capture(Display display,CancellationToken token,Hit? probe)
@@ -302,13 +394,13 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
         var image = Desktop.Snapshot(display.Area,panel);
         token.ThrowIfCancellationRequested();
         if (!display.Connected || !Desktop.Foreground(owner) || Desktop.Bounds(owner)!=bounds || Desktop.Focus(owner)!=focus)
-            throw new DiveError("画面已切换，请重新发送");
+            throw new Unsettled("画面已切换，请重新发送");
         return new View(owner,display.Area,focus,image,Stopwatch.GetTimestamp()) { OwnerBounds=bounds,Surfaces=surfaces,Probe=probe };
     }
 
-    public bool TrySend(View previous,View fresh,Step step,uint input,CancellationToken token)
+    public Drift TrySend(View previous,View fresh,Step step,uint input,bool confirmed,CancellationToken token)
     {
-        bool Send()=>Input.TrySendChecked(previous,fresh,step,input,token);
+        Drift Send()=>Input.TrySendChecked(previous,fresh,step,input,confirmed,token);
         return step.Target!=null ? ThroughPanel(previous.Location(step),Send) : Send();
     }
 }

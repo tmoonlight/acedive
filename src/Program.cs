@@ -19,8 +19,24 @@ internal static class Program
         try
         {
             using var http = Vision.CreateHttp();
-            string message = await Probe.Run(Profiles.Resolve(Profiles.DefaultName), new Vision(http), default);
+            string message = await Probe.Run(Profiles.Resolve(Preferences.Load().Model), new Vision(http), default);
             Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", ok = true, message }));
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", ok = false, message = Failure(ex) }));
+            return 1;
+        }
+    }
+
+    private static async Task<int> SignIn()
+    {
+        try
+        {
+            var login = await Account.Shared.SignIn(Account.OpenBrowser, default);
+            Preferences.UseAccount(login);
+            Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", ok = true, message = "已登录 " + login.User }));
             return 0;
         }
         catch (Exception ex)
@@ -33,6 +49,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--login"]) return SignIn().GetAwaiter().GetResult();
         if (args is ["--probe"]) return Check().GetAwaiter().GetResult();
         if (args is ["--speech-settings"])
         {
@@ -43,6 +60,8 @@ internal static class Program
         }
         bool mcp = args is ["--mcp"];
         if (!mcp && args is not ([] or ["--panel"])) return 64;
+        Trace.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ACEDive", "timing.log");
         using var http = Vision.CreateHttp();
         var app = new Application { ShutdownMode = mcp ? ShutdownMode.OnExplicitShutdown : ShutdownMode.OnLastWindowClose };
         var companion = new Companion(new Vision(http));

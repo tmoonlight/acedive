@@ -27,21 +27,24 @@ internal static class Input
         if (step.Action is "key" or "type")
         {
             var rows = new List<Native>();
-            void Press(ushort key, ushort text, uint flags)
-            {
-                rows.Add(new Native { Kind=1, Key=key, Unicode=text, KeyFlags=flags });
-                rows.Add(new Native { Kind=1, Key=key, Unicode=text, KeyFlags=flags|2 });
-            }
             if (step.Action == "type")
-                foreach (char ch in step.Value) Press(0, ch, 4);
-            else
             {
-                ushort key = Step.Keys[step.Value];
-                Press(key, 0, key is >= 37 and <= 40 ? 1u : 0u);
+                foreach (char ch in step.Value)
+                {
+                    rows.Add(new Native { Kind=1, Unicode=ch, KeyFlags=4 });
+                    rows.Add(new Native { Kind=1, Unicode=ch, KeyFlags=6 });
+                }
+                return rows.ToArray();
             }
+            // Down in order, up in reverse, so modifiers cover the key they modify.
+            var keys = Keys.Read(step.Value) ?? throw new DiveError("无法识别按键 " + step.Value);
+            void Add(ushort key, uint up) =>
+                rows.Add(new Native { Kind=1, Key=key, KeyFlags=(Keys.Extended(key) ? 1u : 0u) | up });
+            foreach (ushort key in keys) Add(key, 0);
+            foreach (ushort key in keys.Reverse()) Add(key, 2);
             return rows.ToArray();
         }
-        if (step.Action is not ("click" or "scroll")) throw new DiveError("无可执行操作");
+        if (!step.Clicks && step.Action != "scroll") throw new DiveError("无可执行操作");
         Point p = previous.Location(step);
         static int Absolute(int pixel, int start, int length)
         {
@@ -53,41 +56,51 @@ internal static class Input
             Y=Absolute(p.Y,GetSystemMetrics(77),GetSystemMetrics(79)),
             Flags=0xc001
         };
-        return step.Action == "click"
-            ? [move, new Native { Flags=2 }, new Native { Flags=4 }]
-            : [move, new Native { Flags=0x800, Wheel=120*step.Delta }];
-    }
-
-    internal static bool Validate(View previous, View fresh, Step step, uint inputAtReview)
-    {
-        if (!previous.IsCurrent(fresh,step)) return false;
-        Target target = previous.Owner;
-        if (step.Target != null)
+        Native down = new() { Flags=2 }, up = new() { Flags=4 };
+        return step.Action switch
         {
-            var hit=Desktop.HitAt(previous.Location(step));
-            if (!previous.Matches(hit) || !fresh.Matches(hit)) return false;
-        }
-        else if (!previous.OwnerBounds.IntersectsWith(previous.Bounds))
-            throw new DiveError("输入焦点不在当前屏幕");
-        if (new[] { 1,2,4,16,17,18,91,92 }.Any(k => Desktop.GetAsyncKeyState(k) < 0))
-            throw new DiveError("检测到按住的按键或鼠标，操作已取消");
-        if (Desktop.Bounds(target) != previous.OwnerBounds || !Desktop.Foreground(target) ||
-            Desktop.Focus(target) != fresh.Focus || Desktop.InputTime() != inputAtReview)
-            throw new DiveError("检测到用户操作或焦点变化，已让出控制");
-        return true;
+            "click" => [move, down, up],
+            "double_click" => [move, down, up, down, up],
+            "right_click" => [move, new Native { Flags=8 }, new Native { Flags=16 }],
+            _ => [move, new Native { Flags=0x800, Wheel=120*step.Delta }]
+        };
     }
 
-    public static bool TrySendChecked(View previous, View fresh, Step step, uint inputAtReview, CancellationToken token)
+    // Ups for whatever the first part of a batch left held down.
+    internal static Native[] Release(Native[] batch, int sent)
+    {
+        var held = new List<Native>();
+        foreach (var item in batch.Take(sent))
+        {
+            if (item.Kind == 1)
+            {
+                if ((item.KeyFlags & 2) != 0) held.RemoveAll(h => h.Key == item.Key && h.Unicode == item.Unicode);
+                else held.Add(item with { KeyFlags=item.KeyFlags|2 });
+            }
+            else if (item.Flags is 2 or 8) held.Add(new Native { Flags=item.Flags*2 });
+            else if (item.Flags is 4 or 16) held.RemoveAll(h => h.Flags == item.Flags);
+        }
+        held.Reverse();
+        return held.ToArray();
+    }
+
+    public static Drift TrySendChecked(View previous, View fresh, Step step, uint inputAtReview, bool confirmed, CancellationToken token)
     {
         Native[] batch = Build(step,previous);
-        if (!Validate(previous,fresh,step,inputAtReview)) return false;
+        if (step.Target == null && !previous.OwnerBounds.IntersectsWith(previous.Bounds))
+            throw new DiveError("输入焦点不在当前屏幕");
+        Drift drift = View.Check(previous,fresh,step,confirmed,()=>Desktop.Sample(previous,step));
+        // Read last. An unchanged clock proves no window change above came from the user.
+        if (Desktop.InputTime() != inputAtReview) throw new DiveError("检测到用户操作，已让出控制");
+        if (drift != Drift.None) return drift;
+        if (new[] { 1,2,4,16,17,18,91,92 }.Any(k => Desktop.GetAsyncKeyState(k) < 0))
+            throw new DiveError("检测到按住的按键或鼠标，操作已取消");
         token.ThrowIfCancellationRequested();
         int size = Marshal.SizeOf<Native>();
         int count = (int)SendInput((uint)batch.Length, batch, size);
-        if (count == batch.Length) return true;
-        if (count > 0 && (step.Action == "click" && count == 2 ||
-                          step.Action is "type" or "key" && count % 2 == 1))
-            SendInput(1, [batch[count]], size);
+        if (count == batch.Length) return Drift.None;
+        var release = Release(batch, count);
+        if (release.Length > 0) SendInput((uint)release.Length, release, size);
         throw new DiveError("输入未完全送达，请核对窗口，不要直接重试");
     }
 }

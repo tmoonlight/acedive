@@ -29,7 +29,9 @@ public partial class Panel : Window
     private Overlay? marker;
     private FollowClick? follow;
     private Mutex? lease;
-    private long dismissAt, voiceStartDeadline;
+    private Reply? reply;
+    private readonly Talk talk=new();
+    private long dismissAt, voiceStartDeadline, replyUntil;
     private bool busy,closed,startingVoice,showingOutcome;
     private string lastGoal="";
     internal static string ComposerPlaceholder(CultureInfo culture) =>
@@ -56,7 +58,7 @@ public partial class Panel : Window
         PreviewKeyDown+=KeyPressed;
         Position();
         ContentRendered+=FirstRender;
-        Closing+=(_,_)=>{ closed=true; Stop(); UnregisterHotKey(handle,Summon); };
+        Closing+=(_,_)=>{ closed=true; signingIn?.Cancel(); Stop(); UnregisterHotKey(handle,Summon); };
         ResetHint();
     }
 
@@ -124,7 +126,7 @@ public partial class Panel : Window
         if (e.Key==Key.Escape)
         {
             e.Handled=true;
-            if (Active || marker!=null) Stop();
+            if (Active || marker!=null || reply!=null) Stop();
             else if (Goal.Text.Length>0) Goal.Clear();
             else Close();
         }
@@ -147,7 +149,7 @@ public partial class Panel : Window
         if (Goal.Text.Length>0 && (startingVoice || current!=null && !Listening))
         {
             // A new edit interrupts the previous plan immediately, even mid-request.
-            Stop();
+            Stop(answering:true);
         }
         UpdateAction();
     }
@@ -293,6 +295,23 @@ public partial class Panel : Window
         }
     }
 
+    // What the assistant says goes on the desktop. This window only shows a short state.
+    private void Speak(View view,Step step,string words)
+    {
+        HideReply();
+        System.Drawing.Point? place=step.Place is { } p ? view.Image.Map(p,view.Bounds) : null;
+        reply=new Reply(words,view.Bounds,place);
+        reply.Display();
+        replyUntil=Environment.TickCount64+(step.Action=="ask" ? 90000 : Reply.Duration(words));
+        timer.Start();
+    }
+
+    private void HideReply()
+    {
+        reply?.Close();
+        reply=null;
+    }
+
     private void HideMarker()
     {
         marker?.Close();
@@ -358,8 +377,10 @@ public partial class Panel : Window
         Notice(reason);
     }
 
-    internal void Stop(string reason="")
+    internal void Stop(string reason="",bool answering=false)
     {
+        // Keep a question in sight while its answer is being typed.
+        if (!answering) HideReply();
         var mic=dictation;
         dictation=null;
         mic?.Dispose();
@@ -367,13 +388,19 @@ public partial class Panel : Window
         FinishMission();
         lastGoal="";
         State="stopped";
-        timer.Stop();
+        if (reply==null) timer.Stop();
         ResetHint();
         if (reason!="") Notice(reason);
     }
 
     private void Tick()
     {
+        // It cannot be clicked, so Esc puts it away wherever the focus is.
+        if (reply!=null && (Environment.TickCount64>=replyUntil || !Active && Desktop.GetAsyncKeyState(27)<0))
+        {
+            HideReply();
+            if (!Active && dismissAt==0) timer.Stop();
+        }
         if (Active && Desktop.GetAsyncKeyState(27)<0) { Stop(); return; }
         if (startingVoice && Environment.TickCount64>=voiceStartDeadline)
         {
@@ -386,7 +413,7 @@ public partial class Panel : Window
             HideMarker();
             State=Listening?"listening":"idle";
             ResetHint();
-            if (!Active) timer.Stop();
+            if (!Active && reply==null) timer.Stop();
         }
         if (current==null || busy) return;
         try
@@ -403,6 +430,7 @@ public partial class Panel : Window
         if (closed || string.IsNullOrWhiteSpace(text)) return;
         if (current!=null) FinishMission();
         HideMarker();
+        HideReply();
         dismissAt=0;
         showingOutcome=false;
         lastGoal=text.Trim();
@@ -412,7 +440,8 @@ public partial class Panel : Window
             profile.Instructions=settings.Instructions;
             var display=session.Current();
             Acquire();
-            current=new Mission(profile,display,settings.OnlyGuide);
+            current=new Mission(profile,display,settings.OnlyGuide) { Say=(view,step)=>Speak(view,step,step.Value) };
+            current.History.AddRange(talk.Recall());
             StepCount=0;
             Hint.Text=lastGoal;
             Goal.Clear();
@@ -448,17 +477,23 @@ public partial class Panel : Window
             {
                 State=phase;
                 StepCount=number;
-                Hint.Text=VoiceText.Text=phase=="relocating" ? "正在重新定位…" : lastGoal;
+                Hint.Text=VoiceText.Text=phase=="relocating" ? "画面变了，正在重看…" : lastGoal;
                 UpdateAction();
             },token);
             token.ThrowIfCancellationRequested();
             busy=false;
+            if (step.Speaks)
+            {
+                string words=step.Value!="" ? step.Value : step.Label;
+                Speak(view,step,words);
+                talk.Add(lastGoal,words);
+            }
             if (step.Action=="done")
             {
                 FinishMission();
                 State=Listening?"listening":"done";
                 showingOutcome=Listening;
-                Notice(string.IsNullOrWhiteSpace(step.Label) ? lastGoal : step.Label);
+                Notice("已完成");
                 return;
             }
             if (step.Action=="paused")
@@ -478,8 +513,7 @@ public partial class Panel : Window
             State=step.Action switch { "point"=>"guiding","annotate"=>"annotating", _=>"asking" };
             if (step.Target!=null) follow=FollowClick.For(view,step);
             m.History.Add("Indicated: "+step.Label);
-            Hint.Text=step.Label;
-            VoiceText.Text=step.Label;
+            Hint.Text=VoiceText.Text=step.Action=="ask" ? "等你回答" : step.Label;
             dismissAt=Environment.TickCount64+(step.Action=="annotate"?step.Seconds*1000:90000);
             UpdateAction();
         }

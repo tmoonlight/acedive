@@ -21,7 +21,7 @@ internal static partial class Tests
     static void Check(bool condition, string reason)
     {
         if (!condition) throw new Exception(reason);
-        assertions++;
+        Interlocked.Increment(ref assertions);
     }
     static void Reject(Action call)
     {
@@ -116,7 +116,6 @@ internal static partial class Tests
         Reject(()=>Step.Parse(Sample.Replace("point","shell"),100,100,false));
         Reject(()=>Step.Parse(Sample.Replace("\"y\":53","\"x\":2,\"y\":53"),100,100,false));
         Reject(()=>Step.Parse("""{"action":"type","label":"input","text":"line\nnext"}""",100,100,false));
-        Reject(()=>Step.Parse("""{"action":"key","label":"key","key":"Win+R"}""",100,100,false));
         Reject(()=>Step.Parse("""{"action":"key","label":"key","key":"Enter"}""",100,100,true));
         Reject(()=>Profiles.Connect("t","t","https://key@unit.invalid/v1","responses",""));
         Reject(()=>Profiles.Connect("t","t","http://example.invalid/v1","responses",""));
@@ -142,21 +141,24 @@ internal static partial class Tests
             var a = await new Vision(http).Next(profile,"task","",true,frame,default);
             Check(a.Target is {X:48,Y:53},"target");
         }
+        PlanChecks();
         var view = new View(new Target(1,2,"Test","Test"),new Rectangle(0,0,100,100),2,frame, Stopwatch.GetTimestamp());
         var click = Step.Parse(Sample.Replace("point","click"),100,100,false);
-        Reject(()=>view.IsCurrent(view with {Bounds=new Rectangle(2,0,100,100)},click));
-        Reject(()=>view.IsCurrent(view with {Owner=view.Owner with { Pid=3 }},click));
+        Reject(()=>view.Compare(view with {Bounds=new Rectangle(2,0,100,100)},click));
+        Check(view.Compare(view with {Owner=view.Owner with { Pid=3 }},click)==Drift.Place,"another window needs a new look");
         var type = Step.Parse("""{"action":"type","label":"文字","text":"测试"}""",100,100,false);
-        Reject(()=>view.IsCurrent(view with {Focus=3},type));
+        Check(view.Compare(view with {Focus=3},type)==Drift.Place,"moved focus needs a new look");
+        Check(view.Compare(view with {Focus=3},click)==Drift.None,"focus is irrelevant to a click");
         HitChecks(view,click);
         await RecoveryChecks();
+        await Task.WhenAll(FalseStopChecks(),AccountChecks(),BatchChecks());
         await SpeechChecks();
         Check(Input.Build(type,view).Length==4,"Unicode input");
         using var img = new Bitmap(100,100);
         var first = Frame.Encode(img);
         using(var g=Graphics.FromImage(img))g.FillRectangle(System.Drawing.Brushes.White,45,50,6,6);
-        Check(!View.SameContent(first,Frame.Encode(img),click.Target),"changed target");
-        Check(View.SameContent(first,first,click.Target),"identical target");
+        Check(!Picture.SameSpot(first,Frame.Encode(img),click.Target!.Value),"changed target");
+        Check(Picture.SameSpot(first,first,click.Target!.Value),"identical target");
         Check(MarkerBounds.Find(first,new(45,52))==null,"blank image");
         using(var g=Graphics.FromImage(img))
         {
@@ -173,6 +175,7 @@ internal static partial class Tests
     sealed class FakeBrain : IBrain
     {
         internal int Calls;
+        internal string History="";
         internal bool Delay;
         internal bool Cancelled;
         internal Action? Response;
@@ -180,6 +183,7 @@ internal static partial class Tests
         public async Task<Step> Next(Model model, string goal, string history, bool guide, Frame frame, CancellationToken token)
         {
             Calls++;
+            History=history;
             if (Delay)
             {
                 if (IgnoreCancellation) await Task.Delay(650);
@@ -187,10 +191,12 @@ internal static partial class Tests
                 catch (OperationCanceledException) { Cancelled=true; throw; }
             }
             Response?.Invoke();
+            if (goal=="聊天") return Step.Parse("""{"action":"done","label":"聊聊今天","text":"今天是个适合写代码的日子。\n你想从哪里开始？"}""",frame.Width,frame.Height,guide);
+            if (goal=="提问") return Step.Parse("""{"action":"ask","label":"选择文件","text":"要打开哪一份？","x":40,"y":60}""",frame.Width,frame.Height,guide);
             if (goal=="circle") return Step.Parse(Annotate,frame.Width,frame.Height,guide);
             if (goal=="自动任务" && Calls==2) return new Step("key","下一项",null,default,"Tab",0);
             if ((goal=="画面变化" && Calls==2) || (goal=="持续变化" && Calls<=3))
-                return new Step("click","新位置",new(frame.Width/3,frame.Height/2),default,"",0);
+                return new Step("click","新位置",new(frame.Width/(Calls+1),frame.Height/2),default,"",0);
             if (Calls>=2) return new Step("done","完成",null,default,"",0);
             return new Step(goal=="指路"?"point":"click","选择蓝色按钮",new(frame.Width/2,frame.Height/2),new(130,42),"",0);
         }
@@ -405,13 +411,14 @@ internal static partial class Tests
             }
             return Task.FromResult(new View(fixture,r,fixture.Handle,Frame.Encode(image),Stopwatch.GetTimestamp()));
         }
-        public bool TrySend(View previous,View fresh,Step step,uint input,CancellationToken token)
+        public Drift TrySend(View previous,View fresh,Step step,uint input,bool confirmed,CancellationToken token)
         {
-            if (!previous.IsCurrent(fresh,step)) return false;
+            var drift=previous.Compare(fresh,step);
+            if (drift==Drift.Place || (drift==Drift.Picture && !confirmed)) return drift;
             token.ThrowIfCancellationRequested();
             OnSend?.Invoke(step);
             Sent++;
-            return true;
+            return Drift.None;
         }
     }
     [DllImport("user32")] private static extern bool PrintWindow(nint h,nint dc,uint flags);
@@ -442,6 +449,25 @@ internal static partial class Tests
         Check(color.R==255 && color.G==255 && color.B==255,"panel leaked into capture: "+color);
         Check(GetWindowDisplayAffinity(handle,out uint affinity) && affinity==0,"release capture exclusion");
         Check(Desktop.WindowFromPoint(p)==handle && panel.IsVisible,"capture must leave panel visible");
+    }
+
+    static async Task CheckMenuPosition(Panel panel,FrameworkElement source)
+    {
+        var click=source.TranslatePoint(new System.Windows.Point(source.ActualWidth/2,source.ActualHeight/2),panel);
+        var expected=panel.PointToScreen(click);
+        var menu=panel.ShowSettings(click);
+        try
+        {
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            // The popup is positioned before the menu finishes its slide animation.
+            var popup=(FrameworkElement)PresentationSource.FromVisual(menu)!.RootVisual!;
+            var start=popup.PointToScreen(default);
+            var end=popup.PointToScreen(new(popup.ActualWidth,popup.ActualHeight));
+            Check(Math.Min(Math.Abs(start.X-expected.X),Math.Abs(end.X-expected.X))<=1 &&
+                  Math.Min(Math.Abs(start.Y-expected.Y),Math.Abs(end.Y-expected.Y))<=1,
+                  $"{source.Name} click {expected}, menu {start} to {end}");
+        }
+        finally { menu.IsOpen=false; }
     }
 
     static void CheckRims(Panel panel,bool voice)
@@ -582,6 +608,7 @@ internal static partial class Tests
         panel.IsVisibleChanged+=(_,_)=>{ if(!panel.IsVisible) hidden++; };
         await CheckCapture(panel,fixture,target);
         CheckRims(panel,false);
+        await CheckMenuPosition(panel,panel.Goal);
         if (drag) await CheckDrag(panel,folder);
         var panelHandle=new WindowInteropHelper(panel).Handle;
         var foreground=Desktop.GetForegroundWindow();
@@ -634,6 +661,7 @@ internal static partial class Tests
         await Task.Delay(120);
         panel.Stop();
         Check(fake.Calls==0 && session.Reads==0,"offline preview");
+        await CheckAccountMenu(panel,folder);
         fixture.Topmost=true;
         await Task.Delay(180);
         panel.Goal.Text="指路";
@@ -673,6 +701,8 @@ internal static partial class Tests
         Check(panel.State=="done" && fake.Calls==4 && session.Sent==3,"continue preserved goal");
         session.Changed=false;
         fake.Calls=0;
+        await ReplyChecks(panel,fake,fixture,h,folder);
+        fake.Calls=0;
         fake.Response=()=>session.Input++;
         await panel.Submit("用户接管");
         Check(session.Sent==3 && panel.State=="stopped","user input must veto action");
@@ -689,6 +719,7 @@ internal static partial class Tests
         Check(Math.Abs(panel.ActualHeight-103)<1,$"unexpected badge height {panel.ActualHeight}");
         Check(panel.State=="listening" && !panel.Composer.IsVisible && panel.VoiceText.Text=="Listening","voice idle");
         CheckRims(panel,true);
+        await CheckMenuPosition(panel,panel.Logo);
         panel.UpdateLevel(60);
         Check(panel.LevelCenter.Height>panel.LevelLeft.Height && panel.LevelLeft.Height>3,"voice meter visible");
         Save(panel,Path.Combine(folder,"listening.png"));
@@ -727,14 +758,14 @@ internal static partial class Tests
             Console.WriteLine("OK Silero -> local speech engine -> panel -> fixture task");
         }
         await Until(()=>panel.State=="listening" && fake.Calls==previousCalls+1,"first voice command completed");
-        Check(panel.VoiceText.Text=="完成" && panel.Listening,"retain outcome while the mic stays open");
+        Check(panel.VoiceText.Text=="已完成" && panel.Listening,"retain outcome while the mic stays open");
         mic.Status!("");
-        Check(panel.VoiceText.Text=="完成","device recovery cannot erase the result");
+        Check(panel.VoiceText.Text=="已完成","device recovery cannot erase the result");
         mic.Started!();
         Check(panel.VoiceText.Text=="正在听…","barge-in replaces the previous outcome");
         mic.Text!("第二句");
         await Until(()=>panel.State=="listening" && fake.Calls==previousCalls+2,"continuous voice command");
-        Check(!mic.Closed && panel.VoiceText.Text=="完成","same microphone after completion");
+        Check(!mic.Closed && panel.VoiceText.Text=="已完成","same microphone after completion");
         for (int i=0;i<110 && panel.VoiceText.Text!="Listening";i++) await Task.Delay(50);
         Check(panel.Listening && panel.VoiceText.Text=="Listening","return to listening after showing outcome");
 
@@ -784,6 +815,16 @@ internal static partial class Tests
 
     [STAThread]
     public static int Main(string[] args)
+    {
+        // 测试绝不读写用户真正的登录。真实模型检查除外，它用用户选好的配置。
+        var accounts=Directory.CreateTempSubdirectory("ACEDive-account-");
+        if (args is not [_, "--terra" or "--terra-recovery"])
+            Account.Shared=new Account(new HttpClient(new Refusing()),accounts.FullName);
+        try { return Execute(args); }
+        finally { accounts.Delete(true); }
+    }
+
+    static int Execute(string[] args)
     {
         if (args.Length==0) { Unit().GetAwaiter().GetResult(); return 0; }
         if (args is ["--detector",var samples]) { ActivityReplay(samples); return 0; }

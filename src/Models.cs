@@ -12,7 +12,10 @@ using System.Net.Http.Headers;
 
 namespace ACEDive;
 
-internal sealed class DiveError(string message) : Exception(message);
+internal class DiveError(string message) : Exception(message);
+
+// The desktop is between two states. Worth another look before giving up.
+internal sealed class Unsettled(string message) : DiveError(message);
 
 internal sealed class Model
 {
@@ -22,6 +25,8 @@ internal sealed class Model
     public required bool Responses { get; init; }
     public required string Key { get; init; }
     public string Instructions { get; set; } = "";
+    // Paid from the signed-in account. The key is fetched for each request.
+    public bool Account { get; init; }
     public string Origin => Endpoint.GetLeftPart(UriPartial.Authority);
     public override string ToString() => Name;
 }
@@ -105,9 +110,20 @@ internal static class Profiles
                     yield return row;
     }
 
+    // ACECode reserves names starting with "(acecode:", so no saved model collides.
+    private const string AccountPrefix = "(acecode:account) ";
+    public static string AccountName(string id) => AccountPrefix + id;
+    public static string Label(string name) =>
+        name.StartsWith(AccountPrefix, StringComparison.Ordinal) ? name[AccountPrefix.Length..] : name;
+    public static List<string> AccountNames() =>
+        ACEDive.Account.Shared.Current?.VisionModels.Select(AccountName).ToList() ?? [];
+
     public static List<string> Names()
     {
-        var result = new List<string> { DefaultName };
+        var result = new List<string>();
+        // List the default only when there is a connection for it.
+        try { Resolve(DefaultName); result.Add(DefaultName); }
+        catch (DiveError) { }
         if (!Custom)
         {
             try
@@ -117,11 +133,20 @@ internal static class Profiles
             }
             catch (DiveError) { }
         }
+        result.AddRange(AccountNames());
         return result.Distinct(StringComparer.Ordinal).ToList();
     }
 
     public static Model Resolve(string name)
     {
+        if (name.StartsWith(AccountPrefix, StringComparison.Ordinal))
+        {
+            string id = Label(name);
+            if (ACEDive.Account.Shared.Current is not Login login) throw new DiveError("请先登录 ACECode 账号");
+            if (!login.VisionModels.Contains(id)) throw new DiveError("账号里已没有 " + id + "，请右键重新选择模型");
+            return new Model { Name = name, Id = id, Endpoint = new Uri(ACEDive.Account.Endpoint),
+                Key = "", Responses = true, Account = true };
+        }
         if (Custom) return Connect(name, name, Option("endpoint"),
             Option("protocol") is { Length: > 0 } api ? api : "responses", Option("apiKey"));
         using var doc = Saved();
@@ -144,7 +169,7 @@ internal static class Profiles
                     v.Str("model").StartsWith("gpt-", StringComparison.Ordinal) &&
                     v.Str("model").EndsWith("-terra", StringComparison.Ordinal)).ToArray();
             if (matches.Length != 1)
-                throw new DiveError("无法确定 6.1 Terra 连接，请在 ACECode 中保存同名模型");
+                throw new DiveError("没有 6.1 Terra，请右键登录或选择模型");
             var route = matches[0];
             return Connect(name, TerraId, route.Str("base_url"), route.Str("api_protocol"), route.Str("api_key"));
         }
@@ -161,6 +186,56 @@ internal interface IBrain
 
 internal sealed class Vision(HttpClient client) : IBrain
 {
+    private readonly string cacheKey = Guid.NewGuid().ToString("N");
+    // An answer normally takes about three seconds. Now and then one never comes.
+    internal TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(15);
+
+    // The account token goes to the account endpoint and nowhere else. Two reasons
+    // to send again, once each: the service refused the token before doing any work,
+    // or it kept silent far longer than usual.
+    private async Task<HttpResponseMessage> Send(Model profile, byte[] body, CancellationToken token)
+    {
+        string key = profile.Account ? await Account.Shared.Token("", token) : profile.Key;
+        bool renewed = !profile.Account, resent = !profile.Account;
+        while (true)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, profile.Endpoint);
+            if (key != "") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            request.Content = new ByteArrayContent(body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            if (!resent) limit.CancelAfter(Patience);
+            HttpResponseMessage response;
+            try { response = await client.SendAsync(request, limit.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!resent && !token.IsCancellationRequested)
+            {
+                resent = true;
+                continue;
+            }
+            if (response.StatusCode != HttpStatusCode.Unauthorized || renewed) return response;
+            response.Dispose();
+            renewed = true;
+            key = await Account.Shared.Token(key, token).ConfigureAwait(false);
+        }
+    }
+
+    // The account service explains refusals such as an empty balance in Chinese.
+    private static async Task<string> Refusal(Model profile, HttpResponseMessage response, CancellationToken token)
+    {
+        string general = $"模型服务返回 HTTP {(int)response.StatusCode}，请核对模型、地址和权限";
+        if (!profile.Account) return general;
+        try
+        {
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
+            string text = doc.RootElement.GetProperty("error").GetProperty("message").GetString() ?? "";
+            text = string.Concat(text.Where(c => !char.IsControl(c)));
+            return text.Length is > 0 and <= 80 ? text : general;
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return general; }
+    }
+
+    internal static string Effort { get; set; } = "low";
+
     internal static void VerifyTerra(string? reported)
     {
         if (reported == Profiles.TerraId) return;
@@ -185,7 +260,7 @@ internal sealed class Vision(HttpClient client) : IBrain
         Example shape: {"action":"point","x":410,"y":360,"label":"选择导出"}
         x,y MUST be integer PIXELS in the supplied image from its top left, not percentages.
         Aim at the visible center of a control. For a larger selected region add width and height
-        in pixels centered at x,y. Choose just the NEXT step.
+        in pixels centered at x,y.
         For drawing, teaching, circling content or displaying text, use action "annotate". Return ALL
         requested marks in one response, with a brief task title as label, and optional seconds 1..180.
         Example: {"action":"annotate","label":"标出重点","seconds":30,"items":[
@@ -198,20 +273,33 @@ internal sealed class Vision(HttpClient client) : IBrain
         integer image pixels inside the image. Use lowercase kinds text, rect, ellipse, line, arrow,
         stroke. Optional color red, blue, green, orange, purple, black. Place text away from the target.
         For multiple text lines, use separate text items.
-        Other options: {"action":"ask","label":"请先展开菜单"} or {"action":"done","label":"已完成"}.
+        The user reads your words as text on the desktop, so speak up readily there. To answer, chat or
+        report, finish with {"action":"done","label":"今日日程","text":"今天有三场会议。\n10:00 周会…"}.
+        To ask for something you need: {"action":"ask","label":"选择文件","text":"有两份报表，要打开哪一份？"}.
+        text holds the full message, up to 1000 characters, \n for a new line, no Markdown. Say what you
+        found or did, not just that it is done. label is a title of a few words. Optional x,y place the
+        text: its top left in a blank area beside what it is about. Omit them otherwise.
         Return done once the updated screen shows completion.
         """;
     private const string Assisted = """
-        Execute tasks one action per reply. You receive the updated screen after each action.
+        Execute the task. Each reply costs seconds, so send every action you can already decide
+        from this image in ONE reply, 1 to 8 steps in order:
+        {"label":"登录","steps":[{"action":"click","x":410,"y":360},{"action":"type","text":"ann"},
+        {"action":"key","key":"Tab"},{"action":"type","text":"example"},{"action":"key","key":"Enter"}]}
+        Actions: click, double_click, right_click (x,y), scroll (x,y and delta = wheel notches, positive
+        up, negative down, -20..20), type (text, no newline, into the focused field), key (Enter, Tab,
+        Escape, Space, Backspace, Delete, Home, End, PageUp, PageDown, Up, Down, Left, Right, F1..F12,
+        Win, or a combination such as Ctrl+A or Alt+Left), wait (ms, while something loads), say (text,
+        to tell the user something on the desktop without stopping).
+        Every x,y in a reply refers to THIS image. End the reply where the next target is not visible yet.
+        Keys and text may continue in a window that an earlier step opens. You then get the updated
+        screen. If it changes too early, the remaining steps are not sent and the history says so.
         Use point for directions and annotate for on-screen text and drawings.
-        Available actions: click (x,y), scroll (x,y and delta = 1 up or -1 down), type
-        (text, no newline, into the focused field), key (key = Enter, Tab, Escape, Up, Down,
-        Left or Right). Use label for each action.
         """;
 
     public async Task<Step> Next(Model profile, string goal, string history, bool guide, Frame frame, CancellationToken token)
     {
-        string policy = Instruction + "\n" + (guide ? "GUIDE ONLY: return point, annotate, ask or done. Do not operate the desktop." : Assisted);
+        string policy = Instruction + "\n" + (guide ? "GUIDE ONLY: return point, annotate, ask or done. Choose just the NEXT step. Do not operate the desktop." : Assisted);
         if (Profiles.Option("instructions") is { Length: > 0 } instructions) policy += "\n" + instructions;
         if (profile.Instructions.Trim().Length>0) policy += "\n" + profile.Instructions;
         string prompt = $"Image: {frame.Width} x {frame.Height} pixels.\nGoal: {goal}\nPrevious steps:\n{history}";
@@ -239,13 +327,16 @@ internal sealed class Vision(HttpClient client) : IBrain
                 }
             };
         }
-        using var request = new HttpRequestMessage(HttpMethod.Post, profile.Endpoint);
-        if (profile.Key != "") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", profile.Key);
-        request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body));
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await client.SendAsync(request, token).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw new DiveError($"模型服务返回 HTTP {(int)response.StatusCode}，请核对模型、地址和权限");
+        if (profile.Account)
+        {
+            var fields = JsonSerializer.SerializeToNode(body)!.AsObject();
+            fields["prompt_cache_key"] = cacheKey;
+            // Unset, the service thinks at medium effort before every step.
+            fields["reasoning"] = new System.Text.Json.Nodes.JsonObject { ["effort"] = Effort };
+            body = fields;
+        }
+        using var response = await Send(profile, JsonSerializer.SerializeToUtf8Bytes(body), token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new DiveError(await Refusal(profile, response, token).ConfigureAwait(false));
         using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
         var root = doc.RootElement;
         if (profile.Id == Profiles.TerraId)
@@ -256,7 +347,8 @@ internal sealed class Vision(HttpClient client) : IBrain
         else if (root.TryGetProperty("output", out var output))
         {
             foreach (var msg in output.EnumerateArray())
-                if (msg.TryGetProperty("content", out var parts))
+                // Reasoning items may carry "content": null.
+                if (msg.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array)
                     foreach (var item in parts.EnumerateArray())
                         if (item.GetProperty("type").GetString() == "output_text") text = item.GetProperty("text").GetString();
         }

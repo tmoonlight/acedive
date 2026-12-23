@@ -27,6 +27,20 @@ internal sealed record Preferences(string Model,string ConfiguredDefault,bool On
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or JsonException) { }
         return initial;
     }
+    // After signing in, move to an account model only when the current choice cannot work.
+    internal static Preferences UseAccount(Login login,Preferences? current=null)
+    {
+        var value=current ?? Load();
+        try { Profiles.Resolve(value.Model); return value; }
+        catch (DiveError) { }
+        string? id=login.VisionModels.FirstOrDefault(m=>m==Profiles.TerraId) ??
+            login.VisionModels.FirstOrDefault(m=>m==login.Preferred) ?? login.VisionModels.FirstOrDefault();
+        if (id==null) return value;
+        value=value with { Model=Profiles.AccountName(id) };
+        value.Save();
+        return value;
+    }
+
     public void Save()
     {
         string file=FileName();
@@ -43,27 +57,34 @@ internal sealed record Preferences(string Model,string ConfiguredDefault,bool On
 
 public partial class Panel
 {
+    private CancellationTokenSource? signingIn;
+
     private void OpenSettings(object sender,System.Windows.Input.MouseButtonEventArgs e)
     {
         e.Handled=true;
-        ShowSettings();
+        ShowSettings(e.GetPosition(this));
     }
 
-    internal void ShowSettings()
+    internal ContextMenu ShowSettings(Point? click=null)
     {
-        var menu=new ContextMenu { PlacementTarget=this,Placement=PlacementMode.Bottom, MinWidth=184,
+        var menu=new ContextMenu { PlacementTarget=this,MinWidth=184,
+            Placement=click.HasValue ? PlacementMode.RelativePoint : PlacementMode.Bottom,
+            PlacementRectangle=click is Point p ? new Rect(p,p) : Rect.Empty,
             FontSize=13, FontFamily=FontFamily };
         var title=new MenuItem { Header="ACEDive   "+typeof(Panel).Assembly.GetName().Version!.ToString(3),
             IsEnabled=false };
         menu.Items.Add(title);
         var models = new MenuItem { Header="模型", IsEnabled=!Active };
-        foreach (string name in Profiles.Names())
+        var owned=Profiles.AccountNames();
+        foreach (string name in owned.Concat(Profiles.Names().Except(owned)))
         {
-            var choice = new MenuItem { Header=new TextBlock { Text=name },IsChecked=name==settings.Model };
+            if (models.Items.Count>0 && models.Items.Count==owned.Count) models.Items.Add(new Separator());
+            var choice = new MenuItem { Header=new TextBlock { Text=Profiles.Label(name) },IsChecked=name==settings.Model };
             choice.Click+=(_,_)=>Change(settings with { Model=name });
             models.Items.Add(choice);
         }
         menu.Items.Add(models);
+        menu.Items.Add(AccountMenu());
         var speech=new MenuItem { Header="语音设置",IsEnabled=!Active || dictation!=null };
         speech.Click+=(_,_)=>Dispatcher.BeginInvoke(ShowSpeechSettings);
         menu.Items.Add(speech);
@@ -87,6 +108,59 @@ public partial class Panel
         exit.Click+=(_,_)=>Close();
         menu.Items.Add(exit);
         menu.IsOpen=true;
+        return menu;
+    }
+
+    private MenuItem AccountMenu()
+    {
+        if (signingIn!=null)
+        {
+            var cancel=new MenuItem { Header="取消登录" };
+            cancel.Click+=(_,_)=>signingIn?.Cancel();
+            return cancel;
+        }
+        if (Account.Shared.Current is not Login login)
+        {
+            var enter=new MenuItem { Header="登录 ACECode 账号",IsEnabled=!Active };
+            enter.Click+=(_,_)=>_=SignIn(Account.OpenBrowser);
+            return enter;
+        }
+        var owner=new MenuItem { Header=new TextBlock { Text=login.User=="" ? "ACECode 账号" : login.User },IsEnabled=!Active };
+        var leave=new MenuItem { Header="退出登录" };
+        leave.Click+=async (_,_)=>
+        {
+            try { await Account.Shared.SignOut(); Notice("已退出登录"); }
+            catch (Exception ex) { Notice(Program.Failure(ex)); }
+        };
+        owner.Items.Add(leave);
+        // Pick up models published since the last look. The next opening shows them.
+        _=RefreshAccount();
+        return owner;
+    }
+
+    private static async Task RefreshAccount()
+    {
+        try { await Account.Shared.Sync(default); }
+        catch (DiveError) { }
+    }
+
+    internal async Task SignIn(Action<string> open)
+    {
+        if (Active || signingIn!=null) return;
+        using var attempt=signingIn=new CancellationTokenSource();
+        Notice("请在浏览器中确认授权",600000);
+        try
+        {
+            var login=await Account.Shared.SignIn(open,attempt.Token);
+            if (closed) return;
+            settings=Preferences.UseAccount(login,settings);
+            Notice("已登录，使用 "+Profiles.Label(settings.Model));
+        }
+        catch (Exception ex)
+        {
+            if (!closed) Notice(attempt.IsCancellationRequested ? "已取消登录" : Program.Failure(ex));
+        }
+        finally { signingIn=null; }
     }
 
     private async void ShowSpeechSettings()
