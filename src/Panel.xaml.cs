@@ -354,6 +354,7 @@ public partial class Panel : Window
     private void FinishMission()
     {
         HideMarker();
+        session.Rest();
         var old=current;
         current=null;
         old?.Dispose();
@@ -481,6 +482,7 @@ public partial class Panel : Window
                 UpdateAction();
             },token);
             token.ThrowIfCancellationRequested();
+            session.Rest();
             busy=false;
             if (step.Speaks)
             {

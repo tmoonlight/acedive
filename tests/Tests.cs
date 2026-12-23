@@ -151,7 +151,7 @@ internal static partial class Tests
         Check(view.Compare(view with {Focus=3},click)==Drift.None,"focus is irrelevant to a click");
         HitChecks(view,click);
         await RecoveryChecks();
-        await Task.WhenAll(FalseStopChecks(),AccountChecks(),BatchChecks());
+        await Task.WhenAll(FalseStopChecks(),AccountChecks(),PointerChecks(),BatchChecks());
         await SpeechChecks();
         Check(Input.Build(type,view).Length==4,"Unicode input");
         using var img = new Bitmap(100,100);
@@ -607,6 +607,8 @@ internal static partial class Tests
         int hidden=0;
         panel.IsVisibleChanged+=(_,_)=>{ if(!panel.IsVisible) hidden++; };
         await CheckCapture(panel,fixture,target);
+        var corner=fixture.PointToScreen(new System.Windows.Point(20,190));
+        await CheckPointerWindow(h,new Rectangle((int)corner.X,(int)corner.Y,320,240));
         CheckRims(panel,false);
         await CheckMenuPosition(panel,panel.Goal);
         if (drag) await CheckDrag(panel,folder);

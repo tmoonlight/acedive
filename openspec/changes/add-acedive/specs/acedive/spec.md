@@ -203,3 +203,18 @@ ACEDive SHALL show answers, results and questions as text on the shared screen, 
 #### Scenario: Question
 - **WHEN** the model asks the user something and the user starts typing
 - **THEN** the question stays visible and the next request includes that exchange
+
+### Requirement: Own pointer
+While acting on the desktop, ACEDive SHALL show its own pointer at the target of each pointer action, without delaying the action, taking focus or intercepting input.
+
+#### Scenario: Click
+- **WHEN** a click, double click or right click is about to be sent
+- **THEN** the ACEDive pointer moves to the target and marks the click once it was delivered
+
+#### Scenario: Screenshots for the model
+- **WHEN** the screen is captured for the model or for the check before an action
+- **THEN** the pointer is left out, and no pointer is shown where Windows cannot leave it out
+
+#### Scenario: End of a task
+- **WHEN** the task completes, fails, is stopped or waits for the user
+- **THEN** the pointer disappears and the system cursor keeps its look

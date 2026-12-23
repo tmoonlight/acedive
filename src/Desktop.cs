@@ -325,6 +325,9 @@ internal interface IScreenSession
     // Confirmed: the model chose this step twice in a row, on two fresh images.
     // User input and delivery failures throw.
     Drift TrySend(View previous,View fresh,Step step,uint input,bool confirmed,CancellationToken token);
+    // ACEDive's own pointer: on its way to the next target, and put away.
+    void Aim(Point target) { }
+    void Rest() { }
 }
 
 internal sealed class ScreenSession(nint panel) : IScreenSession
@@ -401,6 +404,14 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
     public Drift TrySend(View previous,View fresh,Step step,uint input,bool confirmed,CancellationToken token)
     {
         Drift Send()=>Input.TrySendChecked(previous,fresh,step,input,confirmed,token);
-        return step.Target!=null ? ThroughPanel(previous.Location(step),Send) : Send();
+        if (step.Target==null) return Send();
+        var place=previous.Location(step);
+        var drift=ThroughPanel(place,Send);
+        if (drift==Drift.None && step.Clicks) pointer.Press(place);
+        return drift;
     }
+
+    private readonly Pointer pointer=new();
+    public void Aim(Point target)=>pointer.Glide(target);
+    public void Rest()=>pointer.Hide();
 }

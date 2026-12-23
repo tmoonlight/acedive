@@ -166,6 +166,7 @@ internal sealed class Runner(IScreenSession desktop,IBrain brain)
                         m.History.Add("Waited "+next.Delta+" ms");
                         continue;
                     }
+                    if (next.Target!=null) desktop.Aim(shot.Location(next));
                     var fresh=await Look(next.Target!=null ? shot.Location(next) : null);
                     CheckInput();
                     // Coordinates belong to the image the model saw. Keys after our own
