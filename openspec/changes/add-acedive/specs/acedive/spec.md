@@ -95,6 +95,14 @@ ACEDive SHALL keep the current panel visible throughout observation and pointer 
 #### Scenario: Submit typed text
 - **WHEN** a typed instruction starts a task or an action needs another observation
 - **THEN** the panel stays visible without a placeholder flash and the captured image excludes the panel
+#### Scenario: Previous application is gone
+- **WHEN** the user submits typed text and the window used before the composer has exited, closed or is no longer on the screen
+- **THEN** focus moves to the visible application on top, or to the desktop, and the request is sent
+
+#### Scenario: Failure before the first request
+- **WHEN** a typed instruction fails before the model was asked
+- **THEN** the reason is shown and the text then returns to the composer, unless the user has edited it since
+
 #### Scenario: Drag the rounded edge
 - **WHEN** the pointer enters the rounded rim of the composer or voice status
 - **THEN** the whole rim highlights and pressing the left button allows dragging the window

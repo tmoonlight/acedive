@@ -135,6 +135,7 @@ internal static partial class Tests
     static int ChildMain(string[] args)
     {
         using var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)) { AutoFlush=true };
+        if (args[0]=="--child-windows") return ChildWindows(output);
         if (args[0]=="--child-wait") { Thread.Sleep(20000); return 0; }
         if (args[0]=="--child-parent")
         {

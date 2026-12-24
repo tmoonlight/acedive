@@ -407,6 +407,7 @@ internal static partial class Tests
         internal int Sent,Reads;
         internal uint Input;
         internal bool Changed;
+        internal string? Lost;
         public Action<Step>? OnSend;
         public uint InputTime()=>Input;
         public Display Current()=>new(fixture.Handle,Desktop.Bounds(fixture));
@@ -414,6 +415,7 @@ internal static partial class Tests
         public Task<View> Read(Display display,CancellationToken token,System.Drawing.Point? inspect=null)
         {
             Check(display==Current() && fixture.Pid==Desktop.Own,"unexpected capture");
+            if (Lost!=null) throw new DiveError(Lost);
             Reads++;
             var r = display.Area;
             using var image = new Bitmap(r.Width,r.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
@@ -747,6 +749,21 @@ internal static partial class Tests
         Check(panel.State=="done" && fake.Calls==4 && session.Sent==3,"continue preserved goal");
         session.Changed=false;
         fake.Calls=0;
+        // 场景：打完一段话回车，还没问到模型就失败。回归：提示“请重试”，但打的字已经清掉，只能重打。
+        // 期望：先看到原因，提示消失后原话回到输入框。提示显示约 4.2 秒。
+        session.Lost="暂时看不到屏幕";
+        await panel.Submit(" 帮我整理这段话 ");
+        Check(panel.State=="stopped" && fake.Calls==0 && panel.Hint.Text=="暂时看不到屏幕" && panel.Goal.Text=="","先显示失败原因");
+        await Task.Delay(4500);
+        Check(panel.Goal.Text=="帮我整理这段话" && panel.SendGlyph.IsVisible && !panel.Active,"没发出去的话回到输入框: "+panel.Goal.Text);
+        // 提示期间用户又动过输入框，就不再放回去，免得盖掉新写的内容或冒出不想要的旧话。
+        await panel.Submit(panel.Goal.Text);
+        panel.Goal.Text="新的";
+        panel.Goal.Clear();
+        await Task.Delay(4500);
+        Check(panel.Goal.Text=="" && panel.Hint.Text==placeholder,"用户动过输入框后不再放回旧话: "+panel.Goal.Text);
+        session.Lost=null;
+        fake.Calls=0;
         await ReplyChecks(panel,fake,fixture,h,folder);
         fake.Calls=0;
         fake.Response=()=>session.Input++;
@@ -898,7 +915,7 @@ internal static partial class Tests
         var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_,_) =>
         {
-            try { if(live) await Live(args[0],args[1]=="--terra-recovery"); else if (args is [_, "--settings"]) await SpeechWindowChecks(args[0]); else await Ui(args[0],args is [_, "--speech", var file] ? Path.GetFullPath(file) : null,args is [_, "--drag"]); app.Shutdown(); }
+            try { if(live) await Live(args[0],args[1]=="--terra-recovery"); else if (args is [_, "--settings"]) await SpeechWindowChecks(args[0]); else if (args is [_, "--focus"]) await FocusChecks(); else await Ui(args[0],args is [_, "--speech", var file] ? Path.GetFullPath(file) : null,args is [_, "--drag"]); app.Shutdown(); }
             catch (Exception e) { Console.Error.WriteLine(e); app.Shutdown(1); }
         };
         try { return app.Run(); }

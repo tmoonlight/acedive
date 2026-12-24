@@ -1,7 +1,7 @@
 {
   "name": "acedive",
   "displayName": "ACEDive",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "文字或语音控制电脑，在屏幕上指路和圈画。",
   "author": "ACEDive",
   "settingsActions": [

@@ -118,6 +118,7 @@ dotnet run --project tests -c Release
 ```powershell
 ./tests/bin/Release/ACEDive.Tests.exe .artifacts/ui
 ./tests/bin/Release/ACEDive.Tests.exe .artifacts/ui --settings
+./tests/bin/Release/ACEDive.Tests.exe .artifacts/ui --focus
 ```
 
 安装包生成在 `dist/ACEDive-<版本>-win.zip`。版本取自 `Directory.Build.props`，构建时会校验插件清单和每个程序的版本。

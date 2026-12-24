@@ -99,6 +99,9 @@ internal static class Desktop
     [DllImport("user32")] private static extern int ReleaseDC(nint hwnd,nint dc);
     [DllImport("user32")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32")] private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32")] private static extern bool IsWindowEnabled(nint hwnd);
+    [DllImport("user32")] private static extern nint GetLastActivePopup(nint hwnd);
+    [DllImport("user32")] private static extern nint GetShellWindow();
     [DllImport("user32")] private static extern bool GetWindowRect(nint hwnd, out Rect rect);
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     [DllImport("dwmapi")] private static extern int DwmFlush();
@@ -155,17 +158,47 @@ internal static class Desktop
     {
         // Hand off once on submit. Never reactivate a task window on a later
         // frame after the user has selected a different application.
-        if (GetForegroundWindow()!=panel || previous==null) return;
-        Bounds(previous);
-        if (GetForegroundWindow()==panel) SetForegroundWindow(previous.Handle);
+        if (GetForegroundWindow()!=panel) return;
+        // What had the focus before is often gone by the time a sentence is typed:
+        // the search box, the Alt+Tab list, a window on another virtual desktop.
+        nint next=previous!=null && Takes(previous) ? previous.Handle : Underneath();
+        if (next!=0 && GetForegroundWindow()==panel) SetForegroundWindow(next);
     }
+
+    private static bool Takes(Target target) => Shown(target.Handle) && IsWindowEnabled(target.Handle) &&
+        Same(target) && target.WindowClass is not ("Shell_TrayWnd" or "Shell_SecondaryTrayWnd");
+
+    // The application the user sees as the current one, or the desktop. A window
+    // pinned on top is always first in this order, so it counts only without others.
+    private static nint Underneath()
+    {
+        const int pinned=8, clickThrough=0x20, tool=0x80, taskbar=0x40000, noFocus=0x8000000;
+        nint found=0,above=0;
+        bool Fits(nint h) => Shown(h) && IsWindowEnabled(h) && ExternalTarget(h)!=null && GetWindowRect(h,out var r) && r.R>r.L && r.B>r.T;
+        EnumWindows((h,_)=>{
+            int style=GetWindowLongW(h,-20);
+            if ((style&(clickThrough|noFocus))!=0 || (style&(tool|taskbar))==tool || !Fits(h)) return true;
+            // Its owner and dialogs share one place. Take the one used last.
+            nint last=GetLastActivePopup(GetAncestor(h,3));
+            if (!Fits(last)) last=h;
+            if ((style&pinned)==0) { found=last; return false; }
+            if (above==0) above=last;
+            return true;
+        },0);
+        return found!=0 ? found : above!=0 ? above : GetShellWindow();
+    }
+
+    // Cloaked windows count as visible although nothing of them is on the screen.
+    private static bool Shown(nint h) => IsWindowVisible(h) && !IsIconic(h) &&
+        (DwmGetWindowAttribute(h,14,out int cloaked,4)!=0 || cloaked==0);
+
+    private static bool Same(Target target) => GetWindowThreadProcessId(target.Handle,out uint pid)!=0 &&
+        pid==target.Pid && Class(target.Handle)==target.WindowClass;
 
     public static Rectangle Bounds(Target target)
     {
         var h = target.Handle;
-        if (!GetWindowRect(h, out var r) || !IsWindowVisible(h) || IsIconic(h) ||
-            GetWindowThreadProcessId(h, out uint pid) == 0 || pid != target.Pid || Class(h) != target.WindowClass ||
-            (DwmGetWindowAttribute(h, 14, out int cloaked, 4) == 0 && cloaked != 0))
+        if (!GetWindowRect(h, out var r) || !Shown(h) || !Same(target))
             throw new Unsettled("前台窗口已变更，请重试");
         var bounds = Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
         return bounds;

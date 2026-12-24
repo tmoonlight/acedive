@@ -34,6 +34,8 @@ public partial class Panel : Window
     private long dismissAt, voiceStartDeadline, replyUntil;
     private bool busy,closed,startingVoice,showingOutcome;
     private string lastGoal="";
+    // Typed, but the task failed before anything was asked.
+    private string unsent="";
     internal static string ComposerPlaceholder(CultureInfo culture) =>
         culture.TwoLetterISOLanguageName=="zh" ? "使用ACEDive控制电脑" : "Control your PC with ACEDive";
 
@@ -146,6 +148,7 @@ public partial class Panel : Window
     private void OnEdited(object sender,System.Windows.Controls.TextChangedEventArgs e)
     {
         if (!IsInitialized) return;
+        if (Goal.Text.Length>0) unsent="";
         if (Goal.Text.Length>0 && (startingVoice || current!=null && !Listening))
         {
             // A new edit interrupts the previous plan immediately, even mid-request.
@@ -371,7 +374,13 @@ public partial class Panel : Window
 
     private void TaskFailed(string reason)
     {
-        if (!Listening) { Stop(reason); return; }
+        if (!Listening)
+        {
+            string words=current is { Requests: >0 } ? "" : lastGoal;
+            Stop(reason);
+            unsent=words;
+            return;
+        }
         FinishMission();
         lastGoal="";
         State="listening";
@@ -387,7 +396,7 @@ public partial class Panel : Window
         mic?.Dispose();
         startingVoice=false;
         FinishMission();
-        lastGoal="";
+        lastGoal=unsent="";
         State="stopped";
         if (reply==null) timer.Stop();
         ResetHint();
@@ -414,6 +423,8 @@ public partial class Panel : Window
             HideMarker();
             State=Listening?"listening":"idle";
             ResetHint();
+            // The box could not show the reason and the words at once.
+            if (unsent!="") { Goal.Text=unsent; Goal.CaretIndex=Goal.Text.Length; }
             if (!Active && reply==null) timer.Stop();
         }
         if (current==null || busy) return;
@@ -434,6 +445,7 @@ public partial class Panel : Window
         HideReply();
         dismissAt=0;
         showingOutcome=false;
+        unsent="";
         lastGoal=text.Trim();
         try
         {
