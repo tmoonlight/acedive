@@ -441,7 +441,11 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
         if (step.Target==null) return Send();
         var place=previous.Location(step);
         var drift=ThroughPanel(place,Send);
-        if (drift==Drift.None && step.Clicks) pointer.Press(place);
+        if (drift==Drift.None)
+        {
+            if (step.Clicks) pointer.Press(place);
+            else pointer.Arrive(place);
+        }
         return drift;
     }
 

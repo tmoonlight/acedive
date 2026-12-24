@@ -2,7 +2,7 @@
   <!-- Private overrides for one machine, such as another copy of the reference assemblies. -->
   <Import Project="Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
   <PropertyGroup>
-    <Version>0.8.1</Version>
+    <Version>0.8.2</Version>
     <!-- .NET Framework 4.5 is the oldest version with async and HttpClient. Every
          later 4.x replaces it in place and runs the same files. -->
     <TargetFramework>net45</TargetFramework>

@@ -213,7 +213,7 @@ ACEDive SHALL show answers, results and questions as text on the shared screen, 
 - **THEN** the question stays visible and the next request includes that exchange
 
 ### Requirement: Own pointer
-While acting on the desktop, ACEDive SHALL show its own pointer at the target of each pointer action, without delaying the action, taking focus or intercepting input.
+While acting on the desktop, ACEDive SHALL show its own pointer at the target of each pointer action, without delaying the action, taking focus or intercepting input. Where Windows can hide the system cursor and restore it when the process ends, only the ACEDive pointer SHALL be on screen while it is out.
 
 #### Scenario: Click
 - **WHEN** a click, double click or right click is about to be sent
@@ -225,7 +225,19 @@ While acting on the desktop, ACEDive SHALL show its own pointer at the target of
 
 #### Scenario: End of a task
 - **WHEN** the task completes, fails, is stopped or waits for the user
-- **THEN** the pointer disappears and the system cursor keeps its look
+- **THEN** the pointer disappears, and the system cursor is visible again with the look the user chose
+
+#### Scenario: One pointer on screen
+- **WHEN** the ACEDive pointer is out
+- **THEN** the system cursor is hidden, and at the end it returns to where the user left it
+
+#### Scenario: The user takes the mouse
+- **WHEN** the user moves the mouse while the pointer is out
+- **THEN** the system cursor is shown at once, is not moved by ACEDive, and stays visible for the rest of the task
+
+#### Scenario: The program ends early
+- **WHEN** ACEDive exits or is killed while the system cursor is hidden
+- **THEN** Windows shows the cursor again without any cleanup by the user
 
 ### Requirement: Broad Windows support
 ACEDive SHALL run on .NET Framework 4.5 and every later 4.x version, as a 32-bit or 64-bit process, without another runtime or third-party library.

@@ -76,6 +76,127 @@ internal static partial class Tests
         }
     }
 
+    // 代替系统箭头，不动用户真实的鼠标。
+    sealed class Arrow : ISystemCursor
+    {
+        internal Point At=new(10,20);
+        internal bool Shown=true,Refuses;
+        public bool Where(out Point at) { at=At; return true; }
+        public void Move(Point to)=>At=to;
+        public bool Show(bool visible)
+        {
+            if (Refuses) return false;
+            Shown=visible;
+            return true;
+        }
+    }
+
+    static async Task SystemArrowChecks(Point spot)
+    {
+        var arrow=new Arrow();
+        var home=arrow.At;
+        using var pointer=new Pointer(arrow);
+
+        // 场景：任务里滑向目标、点击、滚动。期望：全程只有 ACEDive 的指针，系统箭头
+        // 不叠在它上面；结束后箭头回到用户原来放的地方。
+        pointer.Glide(spot);
+        Check(!arrow.Shown,"指针出现时收起系统箭头");
+        arrow.At=spot;
+        pointer.Press(spot);
+        var lower=new Point(spot.X,spot.Y+40);
+        arrow.At=lower;
+        pointer.Arrive(lower);
+        await Task.Delay(80);
+        Check(!arrow.Shown,"自己的点击和滚动不算用户动鼠标");
+        pointer.Hide();
+        Check(arrow.Shown && arrow.At==home,"结束后系统箭头回到原处: "+arrow.At);
+
+        // 场景：操作中用户动了鼠标。期望：箭头马上回来，同一任务内不再收起，也不把它挪走。
+        pointer.Glide(spot);
+        var moved=new Point(home.X+30,home.Y);
+        arrow.At=moved;
+        await Task.Delay(80);
+        Check(arrow.Shown,"用户动鼠标后箭头立刻回来");
+        pointer.Glide(lower);
+        Check(arrow.Shown,"用户接手后不再收起箭头");
+        pointer.Hide();
+        Check(arrow.At==moved,"用户挪过的鼠标不动它");
+        pointer.Glide(spot);
+        Check(!arrow.Shown,"下一个任务照常收起");
+
+        // 场景：任务中途关掉程序。期望：箭头回来。
+        pointer.Dispose();
+        Check(arrow.Shown,"关闭时箭头回来");
+
+        // 场景：系统不让隐藏（例如部分远程会话）。期望：照旧两个指针，鼠标不被挪动。
+        arrow=new Arrow { Refuses=true };
+        using var plain=new Pointer(arrow);
+        plain.Glide(spot);
+        arrow.At=spot;
+        plain.Press(spot);
+        plain.Hide();
+        Check(arrow.Shown && arrow.At==spot,"隐藏不了就不挪鼠标");
+    }
+
+    // 真实输入加真实系统箭头，会移动鼠标，只在 --pointer 时运行，只点测试自己的窗口。
+    static async Task RealPointerChecks()
+    {
+        var window=new System.Windows.Window { Title="ACEDive pointer test",Width=420,Height=300,Topmost=true,
+            WindowStartupLocation=System.Windows.WindowStartupLocation.CenterScreen };
+        window.Show();
+        window.Activate();
+        await Task.Delay(400);
+        var handle=new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        var area=Display.AtPointer().Area;
+        var corner=window.PointToScreen(new System.Windows.Point(0,0));
+        var box=new Point((int)corner.X,(int)corner.Y);
+        var view=new View(new Target(handle,Desktop.Own,"",""),area,0,new Frame(area.Width,area.Height,[]),0);
+        Desktop.GetCursorPos(out var home);
+        void Send(Step step)
+        {
+            var batch=Input.Build(step,view);
+            Check(SendInput((uint)batch.Length,batch,Marshal.SizeOf(typeof(Input.Native)))==batch.Length,"输入送达");
+        }
+        using var pointer=new Pointer();
+        try
+        {
+            // 场景：与任务里同样的次序，发出后立刻告诉指针。期望：自己的输入从不被当成用户动鼠标。
+            for (int i=0; i<30; i++)
+            {
+                var image=new Point(box.X-area.Left+80+(i%6)*40,box.Y-area.Top+100+(i%5)*30);
+                var step=new Step(i%3==2 ? "scroll" : "click","测试",image,default,"",i%3==2 ? -1 : 0);
+                var place=view.Location(step);
+                pointer.Glide(place);
+                Send(step);
+                if (step.Clicks) pointer.Press(place); else pointer.Arrive(place);
+                Check(pointer.Away,"发出后箭头仍收起: "+i);
+                await Task.Delay(i%2==0 ? 20 : 60);
+                Check(pointer.Away,"几帧之后箭头仍收起: "+i);
+            }
+            // 场景：鼠标被别人挪动。期望：箭头马上归还。
+            Desktop.GetCursorPos(out var at);
+            var nudge=new[] { new Input.Native { Kind=0,X=25,Y=0,Flags=1 } };
+            SendInput(1,nudge,Marshal.SizeOf(typeof(Input.Native)));
+            await Task.Delay(120);
+            Check(!pointer.Away,"鼠标被挪动后归还箭头");
+            Desktop.GetCursorPos(out var moved);
+            pointer.Hide();
+            Desktop.GetCursorPos(out var after);
+            Check(after==moved && moved!=at,"归还后不再挪鼠标");
+            // 场景：没人打扰时任务结束。期望：鼠标回到任务开始前的位置。
+            Desktop.GetCursorPos(out home);
+            var last=new Step("click","测试",new Point(box.X-area.Left+120,box.Y-area.Top+120),default,"",0);
+            pointer.Glide(view.Location(last));
+            Send(last);
+            pointer.Press(view.Location(last));
+            await Task.Delay(200);
+            pointer.Hide();
+            Desktop.GetCursorPos(out after);
+            Check(after==home,"结束后鼠标回到原处: "+after+" "+home);
+        }
+        finally { window.Close(); }
+    }
+
     // 真窗口。owner 是测试自己的窗口，area 是它在屏幕上的一块。
     static async Task CheckPointerWindow(nint owner,Rectangle area)
     {
@@ -95,8 +216,10 @@ internal static partial class Tests
             var pixels=(await Task.Run(()=>Desktop.Snapshot(new Rectangle(p,new Size(64,48)),later))).Pixels;
             return Color.FromArgb(pixels[2],pixels[1],pixels[0]);
         }
-        using var pointer=new Pointer();
         var spot=new Point(area.Left+area.Width/4,area.Top+area.Height/4);
+        await SystemArrowChecks(spot);
+        var cursor=new Arrow();
+        using var pointer=new Pointer(cursor);
         var inside=new Point(spot.X+6,spot.Y+6);
         var foreground=Desktop.GetForegroundWindow();
         var under=Desktop.WindowFromPoint(inside);
@@ -123,6 +246,7 @@ internal static partial class Tests
         // 场景：右键之后弹出的菜单也是置顶窗口，而且更晚出现。期望：指针很快回到它上面。
         try
         {
+            cursor.At=spot;
             pointer.Press(spot);
             // 涟漪期间才继续置顶的话，菜单稍晚弹出就会盖住指针，所以等涟漪结束后再盖一次。
             await Task.Delay(Pointer.RingMs+150);

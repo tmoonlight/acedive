@@ -6,9 +6,43 @@ using System.Windows.Threading;
 
 namespace ACEDive;
 
+// The system's own arrow, as far as ACEDive's pointer needs it.
+internal interface ISystemCursor
+{
+    bool Where(out Point at);
+    void Move(Point to);
+    // False when Windows did not do it.
+    bool Show(bool visible);
+}
+
+// Hidden through the Magnification API, which Windows undoes by itself when the
+// process ends. Replacing the cursor images would outlive a crash.
+internal sealed class SystemCursor : ISystemCursor
+{
+    [DllImport("magnification")] private static extern bool MagInitialize();
+    [DllImport("magnification")] private static extern bool MagShowSystemCursor(bool show);
+    [DllImport("user32")] private static extern bool SetCursorPos(int x,int y);
+    private bool ready;
+
+    public bool Where(out Point at)=>Desktop.GetCursorPos(out at);
+    public void Move(Point to)=>SetCursorPos(to.X,to.Y);
+    public bool Show(bool visible)
+    {
+        try
+        {
+            ready=ready || MagInitialize();
+            return ready && MagShowSystemCursor(visible);
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+}
+
 // The pointer ACEDive works with. It shows where the next action goes and never
-// touches input: clicks pass through it, it takes no focus, and the system cursor
-// keeps the look and visibility the user chose. Belongs to the UI thread.
+// takes input: clicks pass through it and it takes no focus. While it is out the
+// system arrow is hidden, so there is one pointer on screen and it is ACEDive's.
+// The arrow comes back the moment the user moves the mouse, and otherwise returns
+// to where the user left it. Belongs to the UI thread.
 internal sealed class Pointer : IDisposable
 {
     internal const int GlideMs=140, RingMs=280;
@@ -35,25 +69,36 @@ internal sealed class Pointer : IDisposable
     private long moved,pressed=-RingMs,raised;
     private double scale=1;
     private (double Scale,double Ring)? drawn;
+    private readonly ISystemCursor system;
+    // away: the system arrow is hidden. theirs: the user took the mouse back.
+    private bool away,theirs;
+    private Point home,expected;
 
     internal bool Visible { get; private set; }
     internal Point Position => now;
     internal nint Handle => window;
+    // The system arrow is put away. Windows does not report this itself.
+    internal bool Away => away;
 
-    internal Pointer() => timer.Tick+=(_,_)=>Paint();
+    internal Pointer(ISystemCursor? cursor=null)
+    {
+        system=cursor ?? new SystemCursor();
+        timer.Tick+=(_,_)=>Paint();
+    }
 
     // Starts moving and returns at once. The action never waits for the picture.
     internal void Glide(Point target)
     {
         if (!Open()) return;
         // The first time it sets out from the user's own cursor.
-        from=Visible ? now : Desktop.GetCursorPos(out var cursor) ? cursor : target;
+        from=Visible ? now : system.Where(out var cursor) ? cursor : target;
         to=target;
         scale=Dpi.At(target);
         moved=Clock.Now;
         // The model must see what is under the pointer.
         Desktop.Hidden[window]=true;
         Visible=true;
+        PutAway();
         timer.Start();
         Paint();
     }
@@ -63,14 +108,43 @@ internal sealed class Pointer : IDisposable
     {
         if (!Visible) Glide(target);
         if (!Visible) return;
-        from=to=target;
+        Arrive(target);
         pressed=Clock.Now;
         Paint();
+    }
+
+    // Our own input just took the system cursor there.
+    internal void Arrive(Point target)
+    {
+        expected=target;
+        if (Visible) from=to=target;
+    }
+
+    private void PutAway()
+    {
+        if (away || theirs || !system.Where(out var at) || !system.Show(false)) return;
+        away=true;
+        home=expected=at;
+    }
+
+    private bool Untouched() => system.Where(out var at) &&
+        Math.Abs(at.X-expected.X)<=2 && Math.Abs(at.Y-expected.Y)<=2;
+
+    private void GiveBack()
+    {
+        system.Show(true);
+        away=false;
     }
 
     internal void Hide()
     {
         timer.Stop();
+        if (away)
+        {
+            if (Untouched() && home!=expected) system.Move(home);
+            GiveBack();
+        }
+        theirs=false;
         if (Visible) ShowWindow(window,0);
         Desktop.Hidden.TryRemove(window,out _);
         Visible=false;
@@ -108,6 +182,12 @@ internal sealed class Pointer : IDisposable
     private void Paint()
     {
         if (!Visible || window==0) return;
+        // The user needs the arrow to take over. It stays theirs until the task ends.
+        if (away && !Untouched())
+        {
+            GiveBack();
+            theirs=true;
+        }
         long time=Clock.Now;
         var place=Between(from,to,(time-moved)/(double)GlideMs);
         double ring=(time-pressed)/(double)RingMs;

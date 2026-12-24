@@ -915,7 +915,7 @@ internal static partial class Tests
         var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_,_) =>
         {
-            try { if(live) await Live(args[0],args[1]=="--terra-recovery"); else if (args is [_, "--settings"]) await SpeechWindowChecks(args[0]); else if (args is [_, "--focus"]) await FocusChecks(); else await Ui(args[0],args is [_, "--speech", var file] ? Path.GetFullPath(file) : null,args is [_, "--drag"]); app.Shutdown(); }
+            try { if(live) await Live(args[0],args[1]=="--terra-recovery"); else if (args is [_, "--settings"]) await SpeechWindowChecks(args[0]); else if (args is [_, "--focus"]) await FocusChecks(); else if (args is [_, "--pointer"]) { await RealPointerChecks(); Console.WriteLine("OK real pointer checks"); } else await Ui(args[0],args is [_, "--speech", var file] ? Path.GetFullPath(file) : null,args is [_, "--drag"]); app.Shutdown(); }
             catch (Exception e) { Console.Error.WriteLine(e); app.Shutdown(1); }
         };
         try { return app.Run(); }
