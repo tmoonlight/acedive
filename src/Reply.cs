@@ -43,7 +43,7 @@ internal sealed class Reply : Window
         {
             Desktop.SetWindowLongW(Handle,-20,Desktop.GetWindowLongW(Handle,-20) | 0x08000000 | 0x80 | 0x20);
             shown=Handle;
-            Desktop.Hidden.TryAdd(shown,true);
+            Desktop.Hidden[shown]=true;
         };
         Closed+=(_,_)=>Desktop.Hidden.TryRemove(shown,out bool _);
     }
@@ -53,7 +53,7 @@ internal sealed class Reply : Window
         Show();
         // Enter the target screen first. Its scale decides the size.
         Desktop.SetWindowPos(Handle,-1,screen.Left,screen.Top,0,0,0x11);
-        double scale=VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double scale=Dpi.Of(this);
         double width=screen.Width/scale,height=screen.Height/scale;
         MaxWidth=Math.Max(120,Math.Min(620,width-16));
         MaxHeight=Math.Max(80,height-16);
@@ -63,12 +63,12 @@ internal sealed class Reply : Window
         int margin=(int)(18*scale);
         int x=place is { } p ? p.X-margin : screen.Left+(screen.Width-w)/2;
         int y=place is { } q ? q.Y-margin : screen.Top+screen.Height/5;
-        x=Math.Clamp(x,screen.Left,Math.Max(screen.Left,screen.Right-w));
-        y=Math.Clamp(y,screen.Top,Math.Max(screen.Top,screen.Bottom-h));
+        x=Num.Clamp(x,screen.Left,Math.Max(screen.Left,screen.Right-w));
+        y=Num.Clamp(y,screen.Top,Math.Max(screen.Top,screen.Bottom-h));
         Desktop.SetWindowPos(Handle,-1,x,y,0,0,0x11);
         Opacity=1;
     }
 
     // Long enough to read once without hurry.
-    internal static int Duration(string text) => Math.Clamp(6000+text.Length*220,8000,90000);
+    internal static int Duration(string text) => Num.Clamp(6000+text.Length*220,8000,90000);
 }

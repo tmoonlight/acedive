@@ -12,7 +12,7 @@ import urllib.error
 
 base = Path(__file__).resolve().parents[1]
 release = json.loads((base/'plugin/.acecode-plugin/plugin.json').read_text('utf-8'))['version']
-archive = base/'dist'/f'ACEDive-{release}-win-x64.zip'
+archive = base/'dist'/f'ACEDive-{release}-win.zip'
 binary = Path(sys.argv[1]).resolve(strict=True)
 root = base/'.artifacts'/('check-' + secrets.token_hex(5))
 home = root/'profile'

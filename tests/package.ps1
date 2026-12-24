@@ -5,8 +5,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$version = ([xml](Get-Content "$root/src/ACEDive.csproj" -Raw)).Project.PropertyGroup.Version
-$zip = Join-Path $root "dist/ACEDive-$version-win-x64.zip"
+$version = ([xml](Get-Content "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
+$zip = Join-Path $root "dist/ACEDive-$version-win.zip"
 $testHome = Join-Path $root ".artifacts/package-$([Guid]::NewGuid().ToString('N'))"
 $stage = Join-Path $testHome 'unpacked'
 $profileRoot = (New-Item -ItemType Directory -Path (Join-Path $testHome 'profile') -Force).FullName
@@ -17,11 +17,14 @@ foreach ($file in @('LICENSE', 'README.md', 'CHANGELOG.md', 'docs/live-guide.png
 $manifest = Get-Content "$stage/.acecode-plugin/plugin.json" -Raw -Encoding utf8 | ConvertFrom-Json
 $mcp = (Get-Content "$stage/.mcp.json" -Raw -Encoding utf8 | ConvertFrom-Json).mcpServers.desktop
 if ($manifest.userConfig.model.default -ne 'gpt-6.1-terra') { throw 'Unexpected ACEDive default model' }
-foreach ($ext in @("exe","dll","runtimeconfig.json","deps.json")) {
-    if (!(Test-Path -LiteralPath "$stage/bin/ACEDive.Speech.$ext")) { throw "Missing speech file $ext" }
-}
-foreach ($ext in @("exe","dll","runtimeconfig.json","deps.json")) {
-    if (!(Test-Path -LiteralPath "$stage/bin/ACEDive.QwenServer.$ext")) { throw "Missing Qwen server $ext" }
+# .NET Framework 4.5 programs: the settings next to each one pick the runtime.
+$expected = 'ACEDive.Core.dll','ACEDive.exe','ACEDive.exe.config','ACEDive.QwenServer.exe','ACEDive.QwenServer.exe.config',
+    'ACEDive.Speech.exe','ACEDive.Speech.exe.config','qwen_worker.py'
+$actual = @(Get-ChildItem -LiteralPath "$stage/bin" -Recurse -File | ForEach-Object Name | Sort-Object)
+if (Compare-Object $expected $actual) { throw "Unexpected files in bin: $actual" }
+foreach ($name in 'ACEDive','ACEDive.Speech','ACEDive.QwenServer') {
+    $config = [xml](Get-Content -LiteralPath "$stage/bin/$name.exe.config" -Raw)
+    if ($config.configuration.startup.supportedRuntime.sku -ne '.NETFramework,Version=v4.5') { throw "Wrong runtime for $name" }
 }
 if (!(Test-Path -LiteralPath "$stage/bin/qwen_worker.py")) { throw 'Missing local Qwen worker' }
 if ((Get-Item -LiteralPath "$stage/bin/ACEDive.Speech.exe").VersionInfo.ProductVersion -notlike "$version*") {
@@ -59,6 +62,11 @@ $start.RedirectStandardOutput = $true
 $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
 $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
 $start.CreateNoWindow = $true
+# Never touch the login and settings of the person running this test.
+$null = New-Item -ItemType Directory -Path "$profileRoot/AppData/Local" -Force
+$start.Environment['USERPROFILE'] = $profileRoot
+$start.Environment['LOCALAPPDATA'] = "$profileRoot/AppData/Local"
+$start.Environment['ACECODE_PLUGIN_DATA'] = "$profileRoot/.acecode/plugins/data/acedive"
 $start.Environment['ACECODE_PLUGIN_OPTION_ENDPOINT'] = 'https://desktop.invalid/v1'
 $start.Environment['ACECODE_PLUGIN_OPTION_APIKEY'] = 'not-to-be-returned'
 $child = [Diagnostics.Process]::Start($start)

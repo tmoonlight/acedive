@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 
 namespace ACEDive;
 
@@ -53,11 +54,13 @@ internal static class Picture
         return changed*3<=total;
     }
 
+    [DllImport("msvcrt",CallingConvention=CallingConvention.Cdecl)] private static extern int memcmp(byte[] a,byte[] b,nuint count);
     private static bool? Same(Frame before,Frame after)
     {
         if (ReferenceEquals(before,after)) return true;
         if (before.Width!=after.Width || before.Height!=after.Height) return false;
-        return before.Pixels.AsSpan().SequenceEqual(after.Pixels) ? true : null;
+        byte[] a=before.Pixels,b=after.Pixels;
+        return a.Length==b.Length && memcmp(a,b,(nuint)a.Length)==0 ? true : null;
     }
 
     // Ignore tiny raster noise.

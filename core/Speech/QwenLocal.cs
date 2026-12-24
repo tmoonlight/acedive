@@ -1,32 +1,15 @@
-using System.Buffers.Binary;
-using System.Diagnostics;
-using System.Text;
-using System.Text.Json;
-
 namespace ACEDive.Speech;
 
 internal sealed class QwenLocal(string language) : IRecognizer
 {
-    private readonly Process worker=new();
-    private bool running;
+    private Child? worker;
 
     public async Task Check(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        string script=Path.Combine(AppContext.BaseDirectory,"qwen_worker.py");
+        string script=Files.Beside("qwen_worker.py");
         if (!SpeechSettings.QwenInstalled || !File.Exists(script)) throw new SpeechFault("QWEN_MISSING");
-        var info=new ProcessStartInfo(SpeechSettings.QwenPython)
-        {
-            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=SpeechSettings.QwenHome,
-            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
-            StandardOutputEncoding=Encoding.UTF8,StandardInputEncoding=new UTF8Encoding(false)
-        };
-        foreach (string arg in new[]{"-I","-B","-X","utf8",script,SpeechSettings.QwenWeights})
-            info.ArgumentList.Add(arg);
-        worker.StartInfo=info;
-        if (!worker.Start()) throw new SpeechFault("QWEN");
-        running=true;
-        worker.BeginErrorReadLine();
+        worker=Child.Start(SpeechSettings.QwenPython,["-I","-B","-X","utf8",script,SpeechSettings.QwenWeights],SpeechSettings.QwenHome);
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(90));
         using var cancel=limit.Token.Register(Stop);
@@ -41,7 +24,7 @@ internal sealed class QwenLocal(string language) : IRecognizer
     // Dictate.Stream has one consumer, so only one request can own the pipe.
     public Task<string> Transcribe(short[] samples,CancellationToken token)=>Transcribe(samples,language,token);
 
-    internal bool Alive=>running && !worker.HasExited;
+    internal bool Alive=>worker is { Exited: false };
     internal async Task<string> Transcribe(short[] samples,string lang,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -50,13 +33,14 @@ internal sealed class QwenLocal(string language) : IRecognizer
         using var cancel=limit.Token.Register(Stop);
         try
         {
+            // Length as little endian, language code, samples.
             int length=checked(samples.Length*2);
             var frame=new byte[length+5];
-            BinaryPrimitives.WriteInt32LittleEndian(frame,length);
+            BitConverter.GetBytes(length).CopyTo(frame,0);
             frame[4]=lang switch { "zh"=>1, "en"=>2, "auto"=>0, _=>throw new SpeechFault("SETTINGS") };
             Buffer.BlockCopy(samples,0,frame,5,length);
-            Stream input=worker.StandardInput.BaseStream;
-            await input.WriteAsync(frame,limit.Token);
+            var input=worker!.Input!;
+            await input.WriteAsync(frame,0,frame.Length,limit.Token);
             await input.FlushAsync(limit.Token);
             var reply=await Read(limit.Token);
             token.ThrowIfCancellationRequested();
@@ -68,27 +52,24 @@ internal sealed class QwenLocal(string language) : IRecognizer
         catch (Exception) { throw new SpeechFault("QWEN"); }
     }
 
+    // Cancelling kills the worker, which ends the read.
     private async Task<JsonElement> Read(CancellationToken token)
     {
-        var line=await worker.StandardOutput.ReadLineAsync(token);
+        string? line=await worker!.Output!.ReadLineAsync();
+        token.ThrowIfCancellationRequested();
         if (line==null) throw new SpeechFault("QWEN");
-        var message=JsonSerializer.Deserialize<JsonElement>(line);
-        if (message.TryGetProperty("error",out var code))
+        using var message=JsonDocument.Parse(line);
+        if (message.RootElement.TryGetProperty("error",out var code))
             throw new SpeechFault(code.GetString()=="CUDA" ? "CUDA" : "QWEN");
-        return message;
+        return message.RootElement;
     }
 
-    private void Stop()
-    {
-        if (!running) return;
-        try { if (!worker.HasExited) worker.Kill(entireProcessTree:true); }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
-    }
+    private void Stop()=>worker?.Kill();
 
     public void Dispose()
     {
         Stop();
-        worker.Dispose();
-        running=false;
+        worker?.Dispose();
+        worker=null;
     }
 }

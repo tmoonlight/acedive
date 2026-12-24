@@ -8,34 +8,34 @@ internal sealed class SpeechLevel
     private const int MaxAnalysisGain=32, MaxPhraseGain=64;
     private float envelope;
 
-    private static int Peak(ReadOnlySpan<short> block)
+    private static int Peak(short[] samples,int start,int count)
     {
         int peak=0;
-        foreach (short sample in block) peak=Math.Max(peak,Math.Abs((int)sample));
+        for (int i=start; i<start+count; i++) peak=Math.Max(peak,Math.Abs((int)samples[i]));
         return peak;
     }
 
-    public void Analyze(ReadOnlySpan<short> block,Span<float> destination)
+    public void Analyze(short[] block,float[] destination)
     {
         // Fast attack prevents overshoot. With a 32 ms half-life even a
         // full-scale click decays to the maximum gain in 256 ms, inside
         // the detector's 320 ms lead buffer.
-        envelope=Math.Max(Peak(block),envelope*.5f);
-        float gain=Math.Clamp(AnalysisTarget/Math.Max(1f,envelope),1f,MaxAnalysisGain);
+        envelope=Math.Max(Peak(block,0,block.Length),envelope*.5f);
+        float gain=Num.Clamp(AnalysisTarget/Math.Max(1f,envelope),1f,MaxAnalysisGain);
         for (int i=0;i<block.Length;i++) destination[i]=block[i]*(gain/32768f);
     }
 
     public void Reset()=>envelope=0;
 
     // The worker exclusively owns this copy of the finished utterance.
-    public static void Normalize(Span<short> samples)
+    public static void Normalize(short[] samples)
     {
-        if (samples.IsEmpty) return;
+        if (samples.Length==0) return;
         int[] peaks=new int[(samples.Length+Segments.Frame-1)/Segments.Frame];
         for (int i=0;i<peaks.Length;i++)
         {
             int start=i*Segments.Frame;
-            peaks[i]=Peak(samples.Slice(start,Math.Min(Segments.Frame,samples.Length-start)));
+            peaks[i]=Peak(samples,start,Math.Min(Segments.Frame,samples.Length-start));
         }
         Array.Sort(peaks);
         // A single key click or a plosive should not set the level of an
@@ -49,7 +49,7 @@ internal sealed class SpeechLevel
             double amplified=samples[i]*gain;
             double excess=Math.Abs(amplified)-knee;
             if (excess>0)
-                amplified=Math.CopySign(knee+room*excess/(room+excess),amplified);
+                amplified=Math.Sign(amplified)*(knee+room*excess/(room+excess));
             samples[i]=(short)Math.Round(amplified);
         }
     }

@@ -11,7 +11,8 @@ internal static partial class Tests
 {
     private static async Task SpeechWindowChecks(string folder)
     {
-        var temp=Directory.CreateTempSubdirectory();
+        Directory.CreateDirectory(folder);
+        var temp=TempFolder();
         var file=Path.Combine(temp.FullName,"speech.json");
         var mic=new FixtureMic();
         var dialog=new SpeechWindow(file,()=>mic);
@@ -103,5 +104,6 @@ internal static partial class Tests
             again.Close();
         }
         finally { if (dialog.IsVisible) dialog.Close(); temp.Delete(true); }
+        Console.WriteLine($"OK {assertions} settings window assertions");
     }
 }

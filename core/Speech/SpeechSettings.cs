@@ -1,6 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 
 namespace ACEDive.Speech;
 
@@ -8,7 +6,7 @@ internal sealed record SpeechSettings(string Language="zh",string DeviceId="",st
     string Endpoint="",string ProtectedKey="",string Engine="",
     string QwenEndpoint=QwenService.Url,string QwenModel=QwenService.Model,string QwenProtectedKey="")
 {
-    private static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly string Local=Files.Local;
     internal static readonly string Home=Path.Combine(Local,"WhisperLocal");
     internal static readonly string FileName=Path.Combine(Local,"ACEDive","speech.json");
 
@@ -47,7 +45,7 @@ internal sealed record SpeechSettings(string Language="zh",string DeviceId="",st
     {
         try
         {
-            using var config=JsonDocument.Parse(File.ReadAllText(Path.Combine(Home,"config.json")));
+            using var config=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Home,"config.json")));
             return LocalUrl(config.RootElement.GetProperty("port").GetInt32()).AbsoluteUri;
         }
         catch (Exception) { return ""; }
@@ -120,16 +118,5 @@ internal sealed record SpeechSettings(string Language="zh",string DeviceId="",st
         return value.WithQwenAddress(value.QwenEndpoint,value.QwenModel);
     }
 
-    public void Save(string? path=null)
-    {
-        path??=FileName;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp=path+"."+Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllBytes(temp,JsonSerializer.SerializeToUtf8Bytes(this));
-            File.Move(temp,path,true);
-        }
-        finally { File.Delete(temp); }
-    }
+    public void Save(string? path=null)=>Files.Store(path ?? FileName,JsonSerializer.SerializeToUtf8Bytes(this));
 }

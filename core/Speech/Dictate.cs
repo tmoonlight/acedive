@@ -1,19 +1,21 @@
-using System.Text;
-using System.Threading.Channels;
+using System.Net.Http;
 
 namespace ACEDive.Speech;
 
 internal static class Dictate
 {
-    private static async Task<int> Main(string[] args)
+    internal static async Task<int> Run(string[] args)
     {
-        Console.OutputEncoding=new UTF8Encoding(false);
+        // Not Console.Out: its encoding depends on the console, and there may be none.
+        using var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)) { AutoFlush=true,NewLine="\n" };
+        // Two threads report: one listens, the other transcribes.
+        void Print(string line) { lock (output) output.WriteLine(line); }
         bool live=args is [] or ["--meter"];
         string[] files=args switch
         {
             ["--wave",var path]=>[path],
             ["--wave",var source,"--language","zh" or "en" or "auto"]=>[source],
-            ["--waves","qwen" or "whisper",.. var list]=>list,
+            ["--waves","qwen" or "whisper",_,..]=>args.Skip(2).ToArray(),
             _=>[]
         };
         if (!live && files.Length==0) return 2;
@@ -23,7 +25,8 @@ internal static class Dictate
             // The parent owns the input pipe for the entire voice session.
             new Thread(()=>
             {
-                try { Console.OpenStandardInput().ReadByte(); }
+                // Only the end of the pipe counts. Stray bytes are not a stop signal.
+                try { using var input=Console.OpenStandardInput(); while (input.ReadByte()>=0) { } }
                 catch (IOException) { }
                 try { stop.Cancel(); } catch (ObjectDisposedException) { }
             }) { IsBackground=true }.Start();
@@ -50,7 +53,7 @@ internal static class Dictate
                 {
                     vad.Reset();
                     await Stream((receive,token)=>Wave.Replay(file,receive,token),
-                        vad.Score,vad.Reset,engine.Transcribe,Console.WriteLine,stop.Token);
+                        vad.Score,vad.Reset,engine.Transcribe,Print,stop.Token);
                 }
                 return 0;
             }
@@ -58,19 +61,19 @@ internal static class Dictate
             await Stream((receive,token)=>
             {
                 Microphone.Capture(settings.DeviceId,receive,token);
-            },vad.Score,vad.Reset,engine.Transcribe,Console.WriteLine,stop.Token,meter:args is ["--meter"]);
+            },vad.Score,vad.Reset,engine.Transcribe,Print,stop.Token,meter:args is ["--meter"]);
             return 0;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
         catch (SpeechFault fault) { error=fault.Message; }
         catch (Exception) { }
-        Console.WriteLine("ERROR "+error);
+        Print("ERROR "+error);
         return 1;
     }
 
     // Peak indicator, mapped from -60 to 0 dBFS. Shared by test and live listening.
     internal static int Level(int peak)=>peak<=2 ? 0 :
-        Math.Clamp((int)Math.Round(100+100.0/3*Math.Log10(peak/32768.0)),8,100);
+        Num.Clamp((int)Math.Round(100+100.0/3*Math.Log10(peak/32768.0)),8,100);
 
     internal static async Task Stream(Action<Action<short[]>,CancellationToken> capture,
         Func<short[],float> score,Action reset,Func<short[],CancellationToken,Task<string>> recognize,
@@ -78,7 +81,7 @@ internal static class Dictate
     {
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var token=lifetime.Token;
-        var queue=Channel.CreateBounded<short[]>(new BoundedChannelOptions(3) { SingleReader=true,SingleWriter=true });
+        var queue=new Inbox<short[]>(3);
         void Send(string line)
         {
             token.ThrowIfCancellationRequested();
@@ -86,7 +89,7 @@ internal static class Dictate
         }
         var segments=new Segments(()=>Send("VOICE"),samples=>
         {
-            if (!queue.Writer.TryWrite(samples)) throw new SpeechFault("BUSY");
+            if (!queue.TryAdd(samples)) throw new SpeechFault("BUSY");
         },reset,()=>Send("LONG"));
         var monitor=meter ? new InputMonitor(Send) : null;
         bool ready=false;
@@ -103,7 +106,7 @@ internal static class Dictate
         {
             try
             {
-                await foreach (var samples in queue.Reader.ReadAllAsync(token))
+                while (await queue.Take(token) is { Any:true,Item:var samples })
                 {
                     token.ThrowIfCancellationRequested();
                     try
@@ -115,7 +118,7 @@ internal static class Dictate
                         Send(string.IsNullOrWhiteSpace(text) ? "EMPTY" : "TEXT "+text);
                     }
                     catch (Exception e) when (!token.IsCancellationRequested &&
-                        e is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+                        e is HttpRequestException or OperationCanceledException or JsonException)
                     {
                         // A timeout loses this phrase only. Never retry an old command.
                         Send("RETRY");
@@ -132,7 +135,7 @@ internal static class Dictate
         catch { lifetime.Cancel(); throw; }
         finally
         {
-            queue.Writer.TryComplete();
+            queue.Close();
             await consumer;
         }
     }

@@ -14,13 +14,20 @@ public partial class SpeechWindow : Window
     private IDictation? test;
     private Mutex? lease;
     private bool loaded,refreshing,secretChanged,closed;
-    private bool IsQwenHttp=>EngineChoice.SelectedValue is "qwen-http";
+    // Before .NET Framework 4.7.1, SelectedValue may still hold the previous choice while
+    // SelectionChanged runs. SelectedItem never does.
+    private static string? Chosen(System.Windows.Controls.ComboBox box)=>
+        (box.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string;
+    private bool IsQwenHttp=>Chosen(EngineChoice)=="qwen-http";
     private string DisplayAddress=>IsQwenHttp ? saved.QwenEndpoint : saved.Endpoint=="" ? gateway : saved.Endpoint;
     private CancellationTokenSource? serviceChange;
 
     internal SpeechWindow(string? settingsFile=null,Func<IDictation>? mic=null)
     {
         InitializeComponent();
+        // Read out by screen readers when it changes. Known since .NET Framework 4.7.1.
+        if (typeof(System.Windows.Automation.AutomationProperties).GetMethod("SetLiveSetting") is { } announce)
+            announce.Invoke(null,[Result,Enum.Parse(announce.GetParameters()[1].ParameterType,"Polite")]);
         path=settingsFile ?? SpeechSettings.FileName;
         activityName=mic==null ? Panel.ActivityName : null;
         openMic=mic ?? (()=>new Dictation(meter:value=>Meter.Value=value));
@@ -77,7 +84,7 @@ public partial class SpeechWindow : Window
 
     private void UpdateEngine()
     {
-        RemoteFields.Visibility=EngineChoice.SelectedValue is "whisper" or "qwen-http" ? Visibility.Visible : Visibility.Collapsed;
+        RemoteFields.Visibility=Chosen(EngineChoice) is "whisper" or "qwen-http" ? Visibility.Visible : Visibility.Collapsed;
         QwenFields.Visibility=IsQwenHttp ? Visibility.Visible : Visibility.Collapsed;
         Address.Text=DisplayAddress;
         ModelId.Text=saved.QwenModel;
@@ -114,8 +121,8 @@ public partial class SpeechWindow : Window
     {
         if (!loaded || refreshing || closed || test!=null) return true;
         if (InputDevice.SelectedItem is not RecordingDevice device ||
-            LanguageChoice.SelectedValue is not string language ||
-            EngineChoice.SelectedValue is not string engine) return false;
+            Chosen(LanguageChoice) is not string language ||
+            Chosen(EngineChoice) is not string engine) return false;
         try
         {
             bool changedEngine=engine!=saved.EffectiveEngine;

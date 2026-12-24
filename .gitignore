@@ -3,6 +3,7 @@
 dist/
 .artifacts/
 *.user
+Directory.Build.local.props
 *.pfx
 .env
 .env.*

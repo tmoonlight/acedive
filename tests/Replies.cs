@@ -30,9 +30,12 @@ internal static partial class Tests
         // 发给模型的截图里没有气泡，拿到的是它下面的内容。
         var patch=new Rectangle(middle.X-40,middle.Y-26,80,52);
         nint own=new System.Windows.Interop.WindowInteropHelper(panel).Handle;
-        var pixels=(await Task.Run(()=>Desktop.Snapshot(patch,own))).Pixels;
-        bool blue=pixels[2]==25 && pixels[1]==25 && pixels[0]==112;
-        Check(blue || Desktop.WindowFromPoint(middle)!=below,$"bubble leaked into capture: {pixels[2]},{pixels[1]},{pixels[0]}");
+        if (screen)
+        {
+            var pixels=(await Task.Run(()=>Desktop.Snapshot(patch,own))).Pixels;
+            bool blue=pixels[2]==25 && pixels[1]==25 && pixels[0]==112;
+            Check(blue || Desktop.WindowFromPoint(middle)!=below,$"bubble leaked into capture: {pixels[2]},{pixels[1]},{pixels[0]}");
+        }
         Check(GetWindowDisplayAffinity(bubble.Handle,out uint affinity) && affinity==0,"release reply exclusion");
 
         // 提问放在指定位置，换掉上一条。开始打字回答时问题还在，发出后模型知道前文。

@@ -12,7 +12,7 @@ import tempfile
 import wave
 
 ROOT = Path(__file__).resolve().parents[1]
-EXE = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT/"voice/bin/Release/net8.0-windows/ACEDive.Speech.exe"
+EXE = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT/"voice/bin/Release/ACEDive.Speech.exe"
 engine = sys.argv[2] if len(sys.argv)>2 else "qwen"
 assert engine in ("qwen", "whisper")
 synthesis = r"""

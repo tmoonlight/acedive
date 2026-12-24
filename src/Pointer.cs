@@ -23,8 +23,6 @@ internal sealed class Pointer : IDisposable
     [DllImport("user32")] private static extern bool SetWindowDisplayAffinity(nint hwnd,uint affinity);
     [DllImport("user32")] private static extern bool UpdateLayeredWindow(nint hwnd,nint screen,ref Point at,ref Size size,
         nint source,ref Point from,uint key,ref Blend blend,uint flags);
-    [DllImport("user32")] private static extern nint MonitorFromPoint(Point point,uint fallback);
-    [DllImport("shcore")] private static extern int GetDpiForMonitor(nint monitor,int kind,out uint x,out uint y);
     [DllImport("gdi32")] private static extern nint CreateCompatibleDC(nint dc);
     [DllImport("gdi32")] private static extern bool DeleteDC(nint dc);
     [DllImport("gdi32")] private static extern nint SelectObject(nint dc,nint item);
@@ -51,8 +49,8 @@ internal sealed class Pointer : IDisposable
         // The first time it sets out from the user's own cursor.
         from=Visible ? now : Desktop.GetCursorPos(out var cursor) ? cursor : target;
         to=target;
-        scale=ScaleAt(target);
-        moved=Environment.TickCount64;
+        scale=Dpi.At(target);
+        moved=Clock.Now;
         // The model must see what is under the pointer.
         Desktop.Hidden[window]=true;
         Visible=true;
@@ -66,7 +64,7 @@ internal sealed class Pointer : IDisposable
         if (!Visible) Glide(target);
         if (!Visible) return;
         from=to=target;
-        pressed=Environment.TickCount64;
+        pressed=Clock.Now;
         Paint();
     }
 
@@ -95,25 +93,22 @@ internal sealed class Pointer : IDisposable
         window=CreateWindowExW(0x80000|0x20|0x08000000|0x80|8,"Static","ACEDive pointer",0x80000000,0,0,1,1,0,0,0,0);
         // Where Windows cannot leave a window out of a screenshot, the pointer would
         // cover the very target that is checked before each click. Better none.
-        if (window!=0 && OperatingSystem.IsWindowsVersionAtLeast(10,0,19041) &&
+        if (window!=0 && Os.AtLeast(10,0,19041) &&
             SetWindowDisplayAffinity(window,0x11) && SetWindowDisplayAffinity(window,0)) return true;
         Dispose();
         return false;
     }
 
-    private static double ScaleAt(Point p) =>
-        GetDpiForMonitor(MonitorFromPoint(p,2),0,out uint dpi,out _)==0 ? Math.Clamp(dpi,72,480)/96.0 : 1;
-
     internal static Point Between(Point a,Point b,double progress)
     {
-        double eased=1-Math.Pow(1-Math.Clamp(progress,0,1),3);
+        double eased=1-Math.Pow(1-Num.Clamp(progress,0,1),3);
         return new(a.X+(int)Math.Round((b.X-a.X)*eased),a.Y+(int)Math.Round((b.Y-a.Y)*eased));
     }
 
     private void Paint()
     {
         if (!Visible || window==0) return;
-        long time=Environment.TickCount64;
+        long time=Clock.Now;
         var place=Between(from,to,(time-moved)/(double)GlideMs);
         double ring=(time-pressed)/(double)RingMs;
         if (ring>=1) ring=-1;

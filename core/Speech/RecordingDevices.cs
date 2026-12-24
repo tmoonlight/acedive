@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.Win32;
 
 namespace ACEDive.Speech;
@@ -61,7 +60,7 @@ internal static class RecordingDevices
         uint count=waveInGetNumDevs();
         for (uint index=0;index<count;index++)
         {
-            if (waveInGetDevCapsW(index,out var caps,Marshal.SizeOf<Caps>())!=0) continue;
+            if (waveInGetDevCapsW(index,out var caps,Marshal.SizeOf(typeof(Caps)))!=0) continue;
             string endpoint=Endpoint(index);
             if (endpoint!="") items.Add(new(endpoint,Label(endpoint,caps.Name),index));
         }

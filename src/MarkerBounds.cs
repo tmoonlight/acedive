@@ -27,7 +27,7 @@ internal static class MarkerBounds
                 samples++;
             }
         if (samples == 0) return null;
-        var mode=palette.MaxBy(x=>x.Value);
+        var mode=palette.OrderByDescending(x=>x.Value).First();
         if (mode.Value < samples*.40) return null;
         var fill = Color.FromArgb(mode.Key);
         bool Matches(int x,int y)

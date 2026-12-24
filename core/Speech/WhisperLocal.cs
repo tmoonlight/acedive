@@ -1,6 +1,6 @@
 using System.Net;
+using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Text.Json;
 
 namespace ACEDive.Speech;
 
@@ -34,7 +34,7 @@ internal sealed class HttpRecognizer : IRecognizer
         else
         {
             var home=directory ?? SpeechSettings.Home;
-            using var config=JsonDocument.Parse(File.ReadAllText(Path.Combine(home,"config.json")));
+            using var config=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(home,"config.json")));
             var gateway=SpeechSettings.LocalUrl(config.RootElement.GetProperty("port").GetInt32());
             url=settings.Endpoint=="" ? gateway : SpeechSettings.Normalize(settings.Endpoint);
             local=url.AbsoluteUri==gateway.AbsoluteUri;

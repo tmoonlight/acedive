@@ -8,7 +8,6 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -35,7 +34,7 @@ internal static partial class Tests
         private int serial;
         internal string Models="""[{"id":"aurora","vision":false},{"id":"gpt-6-luna"},{"id":"gpt-image-2"},{"id":"grok-4.7","vision":false},{"id":"seer","vision":true}]""";
 
-        private static string Secret(string prefix,int n)=>prefix+Convert.ToBase64String(SHA256.HashData(BitConverter.GetBytes(n))).TrimEnd('=').Replace('+','-').Replace('/','_');
+        private static string Secret(string prefix,int n)=>prefix+Convert.ToBase64String(Secure.Sha256(BitConverter.GetBytes(n))).TrimEnd('=').Replace('+','-').Replace('/','_');
         private static HttpResponseMessage Reply(HttpStatusCode code,string body="")=>new(code) { Content=new StringContent(body) };
         private HttpResponseMessage Issue()
         {
@@ -61,7 +60,7 @@ internal static partial class Tests
                 switch (url)
                 {
                     case "https://acecode.cc/api/desktop/token" when Field("grant_type")=="authorization_code":
-                        string proof=Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(Field("code_verifier"))))
+                        string proof=Convert.ToBase64String(Secure.Sha256(Encoding.ASCII.GetBytes(Field("code_verifier"))))
                             .TrimEnd('=').Replace('+','-').Replace('/','_');
                         return Field("code")==Code && proof==Challenge && Field("redirect_uri")==Redirect
                             ? Issue() : Reply(HttpStatusCode.Unauthorized);
@@ -84,9 +83,9 @@ internal static partial class Tests
                         return ModelStatus==HttpStatusCode.OK
                             ? Reply(HttpStatusCode.OK,JsonSerializer.Serialize(new { model="gpt-6-luna",status="completed",output=new object[]{
                                 // 照正式服务的形状：推理模型的推理项在前，content 是 null。
-                                new { type="reasoning",summary=Array.Empty<object>(),content=(object?)null,encrypted_content="x" },
+                                new { type="reasoning",summary=new object[0],content=(object?)null,encrypted_content="x" },
                                 new { type="message",role="assistant",status="completed",
-                                    content=new[]{new {type="output_text",text=Answer,annotations=Array.Empty<object>()}} } }}))
+                                    content=new[]{new {type="output_text",text=Answer,annotations=new object[0]}} } }}))
                             : Reply(ModelStatus,"""{"error":{"message":"账户余额不足，请在用户中心充值后重试。"}}""");
                 }
             }
@@ -124,7 +123,7 @@ internal static partial class Tests
     sealed class AccountFixture : IDisposable
     {
         internal readonly AccountServer Server=new();
-        internal readonly DirectoryInfo Folder=Directory.CreateTempSubdirectory("ACEDive-login-");
+        internal readonly DirectoryInfo Folder=TempFolder("ACEDive-login-");
         internal DateTimeOffset Now=new(2026,12,23,0,0,0,TimeSpan.Zero);
         internal Account Open()=>new(new HttpClient(Server,false),Folder.FullName,()=>Now);
         internal async Task<Account> SignedIn()

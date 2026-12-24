@@ -1,94 +1,74 @@
-using System.Net;
 using ACEDive.Speech;
-using Microsoft.AspNetCore.Http.Features;
 
 namespace ACEDive.QwenServer;
 
 internal static class QwenApi
 {
     private const int MaxBytes=2*1024*1024;
+    private const string Route="/v1/audio/transcriptions";
+
     // Only a local inference delegate is supplied. There is no HTTP upstream.
-    internal static WebApplication Create(int port,Func<bool> ready,
+    internal static LocalHttp Create(int port,Func<bool> ready,
         Func<short[],string,CancellationToken,Task<string>> transcribe)
     {
-        var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args=[] });
-        builder.Configuration.Sources.Clear();
-        builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(options=>
-        {
-            options.Listen(IPAddress.Loopback,port);
-            options.Limits.MaxRequestBodySize=MaxBytes;
-            options.Limits.MaxConcurrentConnections=16;
-        });
-        builder.Services.Configure<FormOptions>(options=>
-        {
-            options.MemoryBufferThreshold=MaxBytes;
-            options.MultipartBodyLengthLimit=MaxBytes;
-            options.ValueCountLimit=10;
-            options.ValueLengthLimit=1024;
-        });
-        var app=builder.Build();
         var serial=new SemaphoreSlim(1,1);
-        app.Lifetime.ApplicationStopped.Register(serial.Dispose);
-        app.Use(async (context,next)=>
-        {
-            if (context.Request.Host.Host is not ("127.0.0.1" or "localhost") ||
-                context.Request.Headers.ContainsKey("Origin"))
-            {
-                context.Response.StatusCode=403;
-                return;
-            }
-            await next();
-        });
         var status=new ServiceStatus();
-        IResult Status(HttpContext context)=>status.Page(context,ready());
-        app.MapGet("/",Status);
-        app.MapGet("/v1/audio/transcriptions",Status);
-        app.MapGet("/health",()=>ready()
-            ? Results.Ok(new { status="ok",service="ACEDive.Qwen",model=QwenService.Model })
-            : Results.StatusCode(503));
-        app.MapGet("/v1/models",()=>Results.Ok(new { @object="list",data=new[]{new { id=QwenService.Model,@object="model" }} }));
-        app.MapPost("/v1/audio/transcriptions",Handle);
-
-        async Task<IResult> Handle(HttpRequest request)
+        LocalHttp server=null!;
+        return server=new LocalHttp(port,MaxBytes,async request=>
         {
-            if (!ready()) return Results.StatusCode(503);
-            if (request.ContentType?.StartsWith("multipart/form-data",StringComparison.OrdinalIgnoreCase)!=true)
-                return Results.StatusCode(415);
-            if (!await serial.WaitAsync(0,request.HttpContext.RequestAborted)) return Results.StatusCode(429);
+            // A web page must not reach this service, neither directly nor through a
+            // name that points here.
+            string host=request.Header("Host").Split(':')[0].ToLowerInvariant();
+            if (host is not ("127.0.0.1" or "localhost") || request.Has("Origin")) return new Response(403);
+            switch (request.Method,request.Path)
+            {
+                case ("GET","/"):
+                case ("GET",Route): return status.Page(ready());
+                case ("GET","/health"):
+                    return ready() ? Response.Json(new { status="ok",service="ACEDive.Qwen",model=QwenService.Model }) : new Response(503);
+                case ("GET","/v1/models"):
+                    return Response.Json(new { @object="list",data=new[]{new { id=QwenService.Model,@object="model" }} });
+                case ("POST",Route): return await Handle(request).ConfigureAwait(false);
+                default: return new Response(request.Path is "/" or "/health" or "/v1/models" or Route ? 405 : 404);
+            }
+        });
+
+        static Response Refuse(string reason)=>Response.Json(new { error=reason },400);
+
+        async Task<Response> Handle(Request request)
+        {
+            if (!ready()) return new Response(503);
+            string type=request.Header("Content-Type");
+            if (!type.StartsWith("multipart/form-data",StringComparison.OrdinalIgnoreCase)) return new Response(415);
+            if (!await serial.WaitAsync(0).ConfigureAwait(false)) return new Response(429);
             try
             {
-                var form=await request.ReadFormAsync(request.HttpContext.RequestAborted);
-                if (form["model"].ToString()!=QwenService.Model) return Results.BadRequest(new {error="model"});
-                string language=form["language"].ToString() switch
+                var form=Form.Parse(type,request.Body);
+                if (form["model"]!=QwenService.Model) return Refuse("model");
+                string language=form["language"] switch
                 {
                     "zh" or "Chinese"=>"zh","en" or "English"=>"en","" or "auto"=>"auto",_=>""
                 };
-                if (language=="" || form["response_format"].ToString() is not ("" or "json"))
-                    return Results.BadRequest(new {error="format"});
-                if (form.Files.Count!=1 || form.Files["file"] is not IFormFile audio)
-                    return Results.BadRequest(new {error="file"});
-                using var stream=audio.OpenReadStream();
-                var samples=Wave.Decode(stream);
-                request.HttpContext.RequestAborted.ThrowIfCancellationRequested();
+                if (language=="" || form["response_format"] is not ("" or "json")) return Refuse("format");
+                if (form.File("file") is not { } audio) return Refuse("file");
+                var samples=Wave.Decode(new MemoryStream(audio));
                 // Drain a started result even on client disconnect. A newer
                 // request must never consume the previous reply on the pipe.
                 status.Begin();
-                string text=await transcribe(samples,language,app.Lifetime.ApplicationStopping);
+                string text=await transcribe(samples,language,server.Stopping).ConfigureAwait(false);
                 status.End(!string.IsNullOrWhiteSpace(text));
-                return Results.Ok(new { text });
+                return Response.Json(new { text });
             }
             catch (Exception e) when (e is EndOfStreamException or InvalidDataException or SpeechFault {Message:"WAV"})
             {
-                return Results.BadRequest(new { error="expected mono 16kHz PCM16 WAV" });
+                return Refuse("expected mono 16kHz PCM16 WAV");
             }
-            catch (SpeechFault)
+            catch (Exception e) when (e is SpeechFault or OperationCanceledException)
             {
-                app.Lifetime.StopApplication();
-                return Results.StatusCode(503);
+                server.Stop();
+                return new Response(503);
             }
             finally { serial.Release(); }
         }
-        return app;
     }
 }

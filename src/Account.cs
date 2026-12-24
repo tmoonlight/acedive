@@ -29,12 +29,11 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
     private static Account? shared;
     internal static Account Shared
     {
-        get => shared ??= new Account(Vision.CreateHttp());
+        get => shared ??= new Account(Web.CreateHttp());
         set => shared=value;
     }
 
-    private readonly string home=folder ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ACEDive");
+    private readonly string home=folder ?? Path.Combine(Files.Local,"ACEDive");
     private readonly Func<DateTimeOffset> now=clock ?? (()=>DateTimeOffset.UtcNow);
     // Only set while the disk refuses the newest tokens. The previous ones are spent.
     private volatile Login? unsaved;
@@ -94,10 +93,10 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
         {
             string redirect="http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port+Callback;
             string state=Random(),verifier=Random();
-            var answer=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _=Accept(server,redirect,state,answer,limit.Token);
+            var answer=new TaskCompletionSource<string>();
+            _=Accept(server,redirect,state,answer);
             Open(open,Page+"?client_id=acecode-desktop&code_challenge_method=S256&code_challenge="+
-                Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)))+"&state="+state+
+                Encode(Secure.Sha256(Encoding.ASCII.GetBytes(verifier)))+"&state="+state+
                 "&redirect_uri="+Uri.EscapeDataString(redirect));
             string code=await answer.Task.WaitAsync(limit.Token);
             if (code=="") throw new DiveError("已取消登录");
@@ -174,7 +173,7 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
         if (!access.StartsWith("acd_",StringComparison.Ordinal) || !refresh.StartsWith("acr_",StringComparison.Ordinal))
             throw new DiveError("账号服务返回的内容无法解析");
         long seconds=body.TryGetProperty("expires_in",out var ttl) && ttl.TryGetInt64(out long value) ? value : 900;
-        seconds=Math.Clamp(seconds,2,15*24*3600);
+        seconds=Num.Clamp(seconds,2L,15*24*3600);
         var expires=now().AddSeconds(seconds-Math.Min(30,seconds/2));
         return (previous ?? new Login("","",default)) with { Access=access,Refresh=refresh,Expires=expires };
     }
@@ -195,7 +194,7 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
             var bytes=await response.Content.ReadAsByteArrayAsync(limit.Token).ConfigureAwait(false);
             if (response.StatusCode!=HttpStatusCode.OK) return (response.StatusCode,default);
             using var doc=JsonDocument.Parse(bytes);
-            return (response.StatusCode,doc.RootElement.Clone());
+            return (response.StatusCode,doc.RootElement);
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
         { throw new DiveError("连不上账号服务，请检查网络"); }
@@ -212,15 +211,8 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
         unsaved=login;
         try
         {
-            Directory.CreateDirectory(home);
-            string temporary=FileName+"."+Guid.NewGuid().ToString("N");
-            try
-            {
-                File.WriteAllBytes(temporary,ProtectedData.Protect(
-                    JsonSerializer.SerializeToUtf8Bytes(login),Purpose,DataProtectionScope.CurrentUser));
-                File.Move(temporary,FileName,true);
-            }
-            finally { File.Delete(temporary); }
+            Files.Store(FileName,ProtectedData.Protect(
+                JsonSerializer.SerializeToUtf8Bytes(login),Purpose,DataProtectionScope.CurrentUser));
             unsaved=null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -238,12 +230,12 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
     private async Task<T> Locked<T>(Func<Task<T>> work)
     {
         Directory.CreateDirectory(home);
-        long end=Environment.TickCount64+25000;
+        long end=Clock.Now+25000;
         while (true)
         {
             FileStream held;
             try { held=new FileStream(Path.Combine(home,"account.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
-            catch (IOException) when (Environment.TickCount64<end)
+            catch (IOException) when (Clock.Now<end)
             {
                 await Task.Delay(60).ConfigureAwait(false);
                 continue;
@@ -254,30 +246,32 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
     }
 
     private static string Encode(byte[] bytes)=>Convert.ToBase64String(bytes).TrimEnd('=').Replace('+','-').Replace('/','_');
-    private static string Random()=>Encode(RandomNumberGenerator.GetBytes(32));
+    private static string Random()=>Encode(Secure.Random(32));
 
     // Browsers open spare connections and ask for icons. Serve each on its own
     // and let only the exact callback with the matching state finish the login.
-    private static async Task Accept(TcpListener server,string redirect,string state,
-        TaskCompletionSource<string> answer,CancellationToken token)
+    // Stopping the listener ends the wait.
+    private static async Task Accept(TcpListener server,string redirect,string state,TaskCompletionSource<string> answer)
     {
         try
         {
-            while (true) _=Serve(await server.AcceptTcpClientAsync(token),redirect,state,answer);
+            while (true) _=Serve(await server.AcceptTcpClientAsync().ConfigureAwait(false),redirect,state,answer);
         }
-        catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException) { }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException or InvalidOperationException) { }
     }
 
     private static async Task Serve(TcpClient connection,string redirect,string state,TaskCompletionSource<string> answer)
     {
         using var client=connection;
+        // Reads cannot be cancelled here. Closing the connection ends them.
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var close=limit.Token.Register(client.Close);
         try
         {
             using var stream=client.GetStream();
             using var reader=new StreamReader(stream,Encoding.ASCII,false,4096,true);
-            string first=await reader.ReadLineAsync(limit.Token) ?? "",host="";
-            for (int lines=0; lines<100 && await reader.ReadLineAsync(limit.Token) is { Length: > 0 } line; lines++)
+            string first=await reader.ReadLineAsync().ConfigureAwait(false) ?? "",host="";
+            for (int lines=0; lines<100 && await reader.ReadLineAsync().ConfigureAwait(false) is { Length: > 0 } line; lines++)
                 if (line.StartsWith("Host:",StringComparison.OrdinalIgnoreCase)) host=line[5..].Trim();
             var parts=first.Split(' ');
             var expected=new Uri(redirect);
@@ -285,21 +279,32 @@ internal sealed class Account(HttpClient client,string? folder=null,Func<DateTim
             if (parts.Length==3 && parts[0]=="GET" && host==expected.Authority &&
                 parts[1].StartsWith(expected.AbsolutePath+"?",StringComparison.Ordinal))
             {
-                var query=System.Web.HttpUtility.ParseQueryString(parts[1][(expected.AbsolutePath.Length+1)..]);
-                if (CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(query["state"] ?? ""),Encoding.UTF8.GetBytes(state)))
-                    code=query["code"] ?? "";
+                var query=Query(parts[1][(expected.AbsolutePath.Length+1)..]);
+                if (Secure.Same(query.GetValueOrDefault("state",""),state)) code=query.GetValueOrDefault("code","");
             }
             string message=code==null ? "" : code=="" ? "已取消登录" : "ACEDive 已收到授权，可以关闭此页面";
             byte[] page=Encoding.UTF8.GetBytes(code==null ? "" :
                 "<!doctype html><meta charset=utf-8><title>ACEDive</title><body style=\"font:18px system-ui;display:grid;place-items:center;height:90vh\">"+message);
-            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 "+(code==null?"404 Not Found":"200 OK")+
+            byte[] head=Encoding.ASCII.GetBytes("HTTP/1.1 "+(code==null?"404 Not Found":"200 OK")+
                 "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: "+
-                page.Length+"\r\n\r\n"),limit.Token);
-            await stream.WriteAsync(page,limit.Token);
-            if (code!=null) answer.TrySetResult(code);
+                page.Length+"\r\n\r\n");
+            await stream.WriteAsync(head,0,head.Length).ConfigureAwait(false);
+            await stream.WriteAsync(page,0,page.Length).ConfigureAwait(false);
+            if (code!=null) answer.FinishLater(code);
         }
-        catch (Exception e) when (e is IOException or OperationCanceledException or SocketException) { }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or InvalidOperationException) { }
+    }
+
+    private static Dictionary<string,string> Query(string text)
+    {
+        var fields=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (string pair in text.Split('&'))
+        {
+            int split=pair.IndexOf('=');
+            string Plain(string part)=>Uri.UnescapeDataString(part.Replace('+',' '));
+            if (split>0) fields[Plain(pair[..split])]=Plain(pair[(split+1)..]);
+        }
+        return fields;
     }
 
     private static void Open(Action<string> open,string url)

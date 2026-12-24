@@ -9,8 +9,7 @@ internal sealed record Preferences(string Model,string ConfiguredDefault,bool On
     private static string FileName()
     {
         string data=Environment.GetEnvironmentVariable("ACECODE_PLUGIN_DATA") ?? "";
-        if (!Path.IsPathFullyQualified(data))
-            data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ACEDive");
+        if (!Files.Absolute(data)) data=Path.Combine(Files.Local,"ACEDive");
         return Path.Combine(data,"preferences.json");
     }
     public static Preferences Load()
@@ -41,18 +40,7 @@ internal sealed record Preferences(string Model,string ConfiguredDefault,bool On
         return value;
     }
 
-    public void Save()
-    {
-        string file=FileName();
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        string temporary=file+"."+Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllBytes(temporary,JsonSerializer.SerializeToUtf8Bytes(this));
-            File.Move(temporary,file,true);
-        }
-        finally { File.Delete(temporary); }
-    }
+    public void Save()=>Files.Store(FileName(),JsonSerializer.SerializeToUtf8Bytes(this));
 }
 
 public partial class Panel
@@ -186,7 +174,7 @@ public partial class Panel
         var window=new Window {
             Owner=this,Title="ACEDive · 自定义提示词",ShowInTaskbar=false,Topmost=true,Content=edit,
             Width=390,Height=205,MinWidth=250,MinHeight=125,
-            Left=Math.Clamp(Left+(Width-390)/2,SystemParameters.VirtualScreenLeft,
+            Left=Num.Clamp(Left+(Width-390)/2,SystemParameters.VirtualScreenLeft,
                 Math.Max(SystemParameters.VirtualScreenLeft,SystemParameters.VirtualScreenLeft+SystemParameters.VirtualScreenWidth-390)),
             Top=Math.Min(Top+Height,SystemParameters.VirtualScreenTop+SystemParameters.VirtualScreenHeight-205)
         };

@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ACEDive;
@@ -69,7 +68,7 @@ internal static partial class Tests
         static byte[] Page(byte shade,int moving=0)
         {
             var p=new byte[160*90*4];
-            Array.Fill(p,shade);
+            for (int i=0; i<p.Length; i++) p[i]=shade;
             for (int i=0; i<moving*4; i++) p[i]=(byte)(255-shade);
             return p;
         }
@@ -91,7 +90,7 @@ internal static partial class Tests
         Check(Settled(video,_=>Page(9))==120 && Settled(video,playing)==Calm.Patience,"patience returns once the motion ends");
     }
 
-    static Step Several(params Step[] steps)=>steps[0] with { Then=steps[1..] };
+    static Step Several(params Step[] steps)=>steps[0] with { Then=steps.Skip(1).ToArray() };
 
     static async Task BatchChecks()
     {

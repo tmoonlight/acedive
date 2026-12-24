@@ -22,18 +22,14 @@ internal sealed class ServiceStatus
     public void End(bool hasText)
     {
         current=current with { Completed=current.Completed+(hasText ? 1 : 0),
-            Duration=$"{Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms",
+            Duration=$"{Clock.Since(start).TotalMilliseconds:0} ms",
             State=hasText ? "已转写" : "未识别到文字" };
     }
 
-    public IResult Page(HttpContext context,bool ready)
+    public Response Page(bool ready)
     {
         var snapshot=current;
-        var headers=context.Response.Headers;
-        headers.CacheControl="no-store";
-        headers["Content-Security-Policy"]="default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
-        headers["Referrer-Policy"]="no-referrer";
-        return Results.Content($$$"""
+        return new Response(200,"text/html; charset=utf-8",Encoding.UTF8.GetBytes($$$"""
             <!doctype html>
             <html lang="zh-CN"><head><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -61,7 +57,7 @@ internal sealed class ServiceStatus
             <rect width="32" height="32" rx="11" fill="#156fd7"/>
             <path d="M7 7 Q8 6 10 7 L25 14 Q27 16 24 17 L17 19 L14 26 Q12 28 11 24 Z" fill="white"/></svg>
             ACEDive</div><span class="state {{{(ready?"":"loading")}}}">{{{(ready?"服务就绪":"加载中")}}}</span></header>
-            <article><h1>{{{QwenService.Model.Split('/')[^1]}}}</h1>
+            <article><h1>{{{QwenService.Model.Split('/').Last()}}}</h1>
             <dl><div><dt>收到音频</dt><dd>{{{snapshot.Received}}}</dd></div>
             <div><dt>转出文字</dt><dd>{{{snapshot.Completed}}}</dd></div></dl>
             <div class="row"><span>最近一段</span>{{{snapshot.State}}}</div>
@@ -69,6 +65,10 @@ internal sealed class ServiceStatus
             <div class="row"><span>转写耗时</span>{{{snapshot.Duration}}}</div></article>
             <footer><code>POST /v1/audio/transcriptions</code><span>每 3 秒刷新</span></footer>
             </main></body></html>
-            ""","text/html; charset=utf-8");
+            """))
+        {
+            Headers={ "Cache-Control: no-store","Referrer-Policy: no-referrer",
+                "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" }
+        };
     }
 }

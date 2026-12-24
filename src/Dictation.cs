@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace ACEDive;
 
 internal interface IDictation : IDisposable
@@ -11,33 +9,27 @@ internal interface IDictation : IDisposable
 // No microphone is opened until the user presses the microphone glyph.
 internal sealed class Dictation(string? waveFile=null,Action<int>? meter=null) : IDictation
 {
-    private Process? process;
+    private Child? process;
     private bool stopped;
 
     public async Task Listen(Action ready,Action started,Action<string> phrase,Action<string> status)
     {
-        var exe=Path.Combine(AppContext.BaseDirectory,"ACEDive.Speech.exe");
-        var info=new ProcessStartInfo(exe) {
-            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
-            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=new UTF8Encoding(false)
-        };
-        if (waveFile!=null)
-        {
-            info.ArgumentList.Add("--wave");
-            info.ArgumentList.Add(waveFile);
-        }
-        else if (meter!=null) info.ArgumentList.Add("--meter");
-        info.Environment.Clear();
+        if (!Environment.Is64BitOperatingSystem) throw new DiveError("语音需要 64 位 Windows");
+        string[] arguments=waveFile!=null ? ["--wave",waveFile] : meter!=null ? ["--meter"] : [];
+        // Nothing else of the environment. It may hold the key of the visual model.
+        var environment=new Dictionary<string,string>();
         foreach (var key in new[]{"SystemRoot","WINDIR","TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA","ProgramData","PATH"})
-            if (Environment.GetEnvironmentVariable(key) is string value) info.Environment[key]=value;
-        using var child=new Process { StartInfo=info };
-        if (!child.Start()) throw new DiveError("无法启动本地听写");
+            if (Environment.GetEnvironmentVariable(key) is string value) environment[key]=value;
+        Child child;
+        try
+        {
+            child=Child.Start(Files.Beside("ACEDive.Speech.exe"),arguments,AppDomain.CurrentDomain.BaseDirectory,environment:environment);
+        }
+        catch (System.ComponentModel.Win32Exception) { throw new DiveError("无法启动本地听写"); }
         process=child;
         try
         {
-            // Never forward native diagnostics to the MCP stdio transport.
-            child.BeginErrorReadLine();
-            while (!stopped && await child.StandardOutput.ReadLineAsync() is string line)
+            while (!stopped && await child.Output!.ReadLineAsync() is string line)
             {
                 if (stopped) break;
                 if (line=="READY") ready();
@@ -74,10 +66,14 @@ internal sealed class Dictation(string? waveFile=null,Action<int>? meter=null) :
                         _=>"语音转写失败"
                     });
             }
-            if (!stopped && (waveFile==null || !child.WaitForExit(1000) || child.ExitCode!=0))
+            if (!stopped && (waveFile==null || !child.Wait(1000) || child.ExitCode!=0))
                 throw new DiveError("本地语音进程已退出");
         }
-        finally { Dispose(); }
+        finally
+        {
+            Dispose();
+            child.Dispose();
+        }
     }
 
     public void Dispose()
@@ -86,9 +82,9 @@ internal sealed class Dictation(string? waveFile=null,Action<int>? meter=null) :
         var child=process;
         process=null;
         if (child==null) return;
-        try { child.StandardInput.Close(); }
+        // Closing its input asks the helper to stop.
+        try { child.Input!.Dispose(); }
         catch (IOException) { }
-        try { if (!child.HasExited && !child.WaitForExit(250)) child.Kill(entireProcessTree:true); }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
+        if (!child.Wait(250)) child.Kill();
     }
 }

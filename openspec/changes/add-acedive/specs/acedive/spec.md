@@ -218,3 +218,22 @@ While acting on the desktop, ACEDive SHALL show its own pointer at the target of
 #### Scenario: End of a task
 - **WHEN** the task completes, fails, is stopped or waits for the user
 - **THEN** the pointer disappears and the system cursor keeps its look
+
+### Requirement: Broad Windows support
+ACEDive SHALL run on .NET Framework 4.5 and every later 4.x version, as a 32-bit or 64-bit process, without another runtime or third-party library.
+
+#### Scenario: Older Windows
+- **WHEN** Windows lacks an interface that a newer version offers
+- **THEN** ACEDive uses the older equivalent or leaves out that display feature, and clicks still land on the reviewed physical pixel
+
+#### Scenario: 32-bit Windows
+- **WHEN** the user starts dictation on 32-bit Windows
+- **THEN** ACEDive explains that voice needs 64-bit Windows, and everything else keeps working
+
+#### Scenario: Upgrade
+- **WHEN** a user of 0.7.1 starts this version
+- **THEN** the login, preferences and speech settings are kept
+
+#### Scenario: Malformed model reply
+- **WHEN** a reply has duplicate names, fractional coordinates or any invalid step
+- **THEN** the whole reply is refused and nothing is sent

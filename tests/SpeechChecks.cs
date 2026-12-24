@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using ACEDive;
 using ACEDive.Speech;
 
 internal static partial class Tests
@@ -34,9 +35,16 @@ internal static partial class Tests
         }
     }
 
+    private static Task<string> Lost()
+    {
+        var failed=new TaskCompletionSource<string>();
+        failed.SetException(new HttpRequestException());
+        return failed.Task;
+    }
+
     static async Task SpeechOptions()
     {
-        var root=Directory.CreateTempSubdirectory();
+        var root=TempFolder();
         try
         {
             var dir=root.FullName;
@@ -165,9 +173,9 @@ internal static partial class Tests
         var delivered=new List<short[]>();
         var frames=new CaptureFrames(delivered.Add);
         short[] source=Enumerable.Range(0,1024).Select(n=>(short)n).ToArray();
-        frames.Add(source.AsSpan(0,99));
-        frames.Add(source.AsSpan(99,490));
-        frames.Add(source.AsSpan(589));
+        frames.Add(source,0,99);
+        frames.Add(source,99,490);
+        frames.Add(source,589,source.Length-589);
         Check(delivered.Count==2 && delivered.SelectMany(f=>f).SequenceEqual(source),"partial buffers in order");
         var levels=new List<string>();
         var meter=new InputMonitor(levels.Add);
@@ -248,7 +256,7 @@ internal static partial class Tests
         Check(chunks.Count==4,"sustained weak interrupted speech");
         var messages=new ConcurrentQueue<string>();
         int calls=0;
-        var blocked=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked=new TaskCompletionSource<string>();
         var run=Dictate.Stream((push,_)=>{ Say(push); Say(push); Say(push); },
             Score,()=>{},(_,_)=> ++calls switch {
                 1=>blocked.Task, 2=>Task.FromResult(" "), _=>Task.FromResult("second")
@@ -260,18 +268,18 @@ internal static partial class Tests
         Check(calls==3 && Events().SequenceEqual(["READY","VOICE","VOICE","VOICE","TEXT first","EMPTY","TEXT second"]),
               "ordered final phrases, ignore empty result");
 
-        messages.Clear();
+        while (messages.TryDequeue(out _)) { }
         calls=0;
         await Dictate.Stream((push,_)=>{ Say(push); Say(push); },Score,()=>{},(_,_)=>++calls==1
-            ? Task.FromException<string>(new System.Net.Http.HttpRequestException()) : Task.FromResult("next"),
+            ? Lost() : Task.FromResult("next"),
             messages.Enqueue,default);
         Check(messages.Count(s=>s=="RETRY")==1 && messages.Last()=="TEXT next" && calls==2,
             "transient failure keeps listening without replay");
 
         using var stop=new CancellationTokenSource();
-        var late=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var writing=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        messages.Clear();
+        var late=new TaskCompletionSource<string>();
+        var writing=new Signal();
+        while (messages.TryDequeue(out _)) { }
         run=Dictate.Stream((push,_)=>{ Say(push); Say(push); },Score,()=>{},(_,_)=>
         {
             writing.TrySetResult();
@@ -283,7 +291,7 @@ internal static partial class Tests
         await run.WaitAsync(TimeSpan.FromSeconds(2));
         Check(Events().SequenceEqual(["READY","VOICE","VOICE"]),"drop results in flight and queued after cancel");
 
-        messages.Clear();
+        while (messages.TryDequeue(out _)) { }
         try
         {
             await Dictate.Stream((push,_)=>{ for (int i=0;i<6;i++) Say(push); },
@@ -292,7 +300,7 @@ internal static partial class Tests
             throw new Exception("unbounded backlog");
         }
         catch (SpeechFault e) { Check(e.Message=="BUSY" && !messages.Any(s=>s.StartsWith("TEXT ")),"bounded queue"); }
-        messages.Clear();
+        while (messages.TryDequeue(out _)) { }
         await Dictate.Stream((push,_)=>Frames(push,10,true),Score,()=>{},(_,_)=>Task.FromResult("incomplete"),
             messages.Enqueue,default);
         Check(messages.SequenceEqual(["READY","VOICE"]),"do not submit partial speech on close");

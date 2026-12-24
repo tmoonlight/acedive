@@ -1,11 +1,3 @@
-global using System;
-global using System.Collections.Generic;
-global using System.IO;
-global using System.Linq;
-global using System.Text;
-global using System.Text.Json;
-global using System.Threading;
-global using System.Threading.Tasks;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -42,7 +34,7 @@ internal static class Profiles
     private static string ConfigPath()
     {
         string data = Environment.GetEnvironmentVariable("ACECODE_PLUGIN_DATA") ?? "";
-        if (Path.IsPathFullyQualified(data))
+        if (Files.Absolute(data))
         {
             var d = new DirectoryInfo(data);
             if (d.Name == "acedive" && d.Parent?.Name == "data" && d.Parent.Parent?.Name == "plugins" &&
@@ -254,18 +246,11 @@ internal sealed class Vision(HttpClient client) : IBrain
         if (reported == Profiles.TerraId) return;
         const string prefix = Profiles.TerraId + "-";
         if (reported != null && reported.StartsWith(prefix,StringComparison.Ordinal) &&
-            DateOnly.TryParseExact(reported[prefix.Length..], "yyyy-MM-dd",
+            DateTime.TryParseExact(reported[prefix.Length..], "yyyy-MM-dd",
                 System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _))
             return;
         throw new DiveError("服务未确认 6.1 Terra，已停止本次操作");
     }
-
-    public static HttpClient CreateHttp() => new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-    }) { Timeout = TimeSpan.FromSeconds(50), MaxResponseContentBufferSize = 2_000_000 };
 
     private const string Instruction = """
         You are ACEDive, a visual assistant for one Windows display.
@@ -317,36 +302,27 @@ internal sealed class Vision(HttpClient client) : IBrain
         if (profile.Instructions.Trim().Length>0) policy += "\n" + profile.Instructions;
         string prompt = $"Image: {frame.Width} x {frame.Height} pixels.\nGoal: {goal}\nPrevious steps:\n{history}";
         string url = "data:image/png;base64," + Convert.ToBase64String(frame.Png);
-        object body;
+        var body = new Dictionary<string, object> { ["model"] = profile.Id, ["stream"] = false };
         if (profile.Responses)
         {
-            body = new
-            {
-                model = profile.Id, store = false, stream = false, instructions = policy,
-                input = new[] { new { role = "user", content = new object[] {
-                    new { type = "input_text", text = prompt }, new { type = "input_image", image_url = url }
-                }}}
-            };
+            body["store"] = false;
+            body["instructions"] = policy;
+            body["input"] = new[] { new { role = "user", content = new object[] {
+                new { type = "input_text", text = prompt }, new { type = "input_image", image_url = url }
+            }}};
         }
         else
-        {
-            body = new
-            {
-                model = profile.Id, stream = false, messages = new object[] {
-                    new { role = "system", content = policy },
-                    new { role = "user", content = new object[] {
-                        new { type = "text", text = prompt }, new { type = "image_url", image_url = new { url } }
-                    }}
-                }
+            body["messages"] = new object[] {
+                new { role = "system", content = policy },
+                new { role = "user", content = new object[] {
+                    new { type = "text", text = prompt }, new { type = "image_url", image_url = new { url } }
+                }}
             };
-        }
         if (profile.Account)
         {
-            var fields = JsonSerializer.SerializeToNode(body)!.AsObject();
-            fields["prompt_cache_key"] = cacheKey;
+            body["prompt_cache_key"] = cacheKey;
             // Unset, the service thinks at medium effort before every step.
-            fields["reasoning"] = new System.Text.Json.Nodes.JsonObject { ["effort"] = Effort };
-            body = fields;
+            body["reasoning"] = new { effort = Effort };
         }
         using var response = await Send(profile, JsonSerializer.SerializeToUtf8Bytes(body), token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new DiveError(await Refusal(profile, response, token).ConfigureAwait(false));

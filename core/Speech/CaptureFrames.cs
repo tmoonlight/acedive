@@ -6,14 +6,16 @@ internal sealed class CaptureFrames(Action<short[]> deliver)
     private short[] block=new short[Segments.Frame];
     private int used;
 
-    public void Add(ReadOnlySpan<short> samples)
+    public void Add(short[] samples)=>Add(samples,0,samples.Length);
+    public void Add(short[] samples,int start,int count)
     {
-        while (!samples.IsEmpty)
+        while (count>0)
         {
-            int n=Math.Min(samples.Length,block.Length-used);
-            samples[..n].CopyTo(block.AsSpan(used));
+            int n=Math.Min(count,block.Length-used);
+            Array.Copy(samples,start,block,used,n);
             used+=n;
-            samples=samples[n..];
+            start+=n;
+            count-=n;
             if (used!=block.Length) continue;
             var complete=block;
             block=new short[Segments.Frame];

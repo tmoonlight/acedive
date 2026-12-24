@@ -33,7 +33,7 @@ internal static partial class Tests
             var block=new short[Segments.Frame];
             for(int i=0;i<block.Length;i++)
             {
-                double phase=(offset+i)*f*Math.Tau/Segments.Rate;
+                double phase=(offset+i)*f*2*Math.PI/Segments.Rate;
                 double value=Math.Sin(phase)+(harmonics?.6*Math.Sin(2*phase)+.36*Math.Sin(3*phase):0);
                 block[i]=(short)(value*amplitude+rng.Next(-noise,noise+1));
             }

@@ -24,7 +24,7 @@ internal sealed record View(Target Owner, Rectangle Bounds, nint Focus, Frame Im
         if (Bounds != now.Bounds) throw new DiveError("屏幕已切换");
         // An app may open, close or move a window while the model is thinking.
         if (Owner != now.Owner || OwnerBounds != now.OwnerBounds ||
-            Stopwatch.GetElapsedTime(ObservedAt) > TimeSpan.FromSeconds(90)) return Drift.Place;
+            Clock.Since(ObservedAt) > TimeSpan.FromSeconds(90)) return Drift.Place;
         if (step.Target is Point spot)
             return Picture.SameSpot(Image,now.Image,spot) ? Drift.None : Drift.Picture;
         if (!step.Writes) return Drift.None;
@@ -82,6 +82,7 @@ internal readonly record struct Hit(Point Position, nint Handle, Surface? Surfac
 
 internal static class Desktop
 {
+    internal static readonly uint Own=(uint)Process.GetCurrentProcess().Id;
     private delegate bool EnumProc(nint window,nint data);
     [DllImport("user32")] private static extern bool EnumWindows(EnumProc callback,nint data);
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int L,T,R,B; }
@@ -125,7 +126,7 @@ internal static class Desktop
 
     internal static Target? ExternalTarget(nint h)
     {
-        if (h == 0 || GetWindowThreadProcessId(h, out uint pid) == 0 || pid == Environment.ProcessId)
+        if (h == 0 || GetWindowThreadProcessId(h, out uint pid) == 0 || pid == Own)
             return null;
         return new Target(h, pid, Class(h), "");
     }
@@ -178,7 +179,7 @@ internal static class Desktop
     public static Surface? SurfaceAt(nint h)
     {
         if (h==0 || !IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h,out var r) ||
-            GetWindowThreadProcessId(h,out uint pid)==0 || pid==Environment.ProcessId) return null;
+            GetWindowThreadProcessId(h,out uint pid)==0 || pid==Own) return null;
         return new Surface(pid,Rectangle.FromLTRB(r.L,r.T,r.R,r.B));
     }
 
@@ -201,7 +202,7 @@ internal static class Desktop
 
     public static nint Focus(Target window)
     {
-        var info = new GuiInfo { Bytes = Marshal.SizeOf<GuiInfo>() };
+        var info = new GuiInfo { Bytes = Marshal.SizeOf(typeof(GuiInfo)) };
         uint thread = GetWindowThreadProcessId(window.Handle, out _);
         if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.Focus == 0 ||
             GetAncestor(info.Focus, 2) != window.Handle) return 0;
@@ -262,7 +263,7 @@ internal static class Desktop
         using (var graphics = Graphics.FromImage(image))
         lock (captureLock)
         {
-            bool able=OperatingSystem.IsWindowsVersionAtLeast(10,0,19041);
+            bool able=Os.AtLeast(10,0,19041);
             var excluded=new List<nint>();
             var covered=new List<nint>();
             foreach (nint own in Hidden.Keys.Append(panel))
@@ -304,7 +305,7 @@ internal readonly record struct Display(nint Monitor,Rectangle Area)
     }
     private static Display Read(nint monitor)
     {
-        var info = new Info { Size=Marshal.SizeOf<Info>() };
+        var info = new Info { Size=Marshal.SizeOf(typeof(Info)) };
         if (monitor==0 || !GetMonitorInfoW(monitor,ref info)) throw new DiveError("屏幕不可用");
         return new Display(monitor,Rectangle.FromLTRB(info.Left,info.Top,info.Right,info.Bottom));
     }
@@ -318,16 +319,16 @@ internal interface IScreenSession
     bool Connected(Display display);
     Task<View> Read(Display display,CancellationToken token,Point? inspect=null);
     // Wait for windows opened or closed by the last action to stop moving.
-    Task Settle(CancellationToken token)=>Task.CompletedTask;
+    Task Settle(CancellationToken token);
     // Then wait for the page inside to finish drawing, before it is sent to the model.
-    Task Still(CancellationToken token)=>Task.CompletedTask;
+    Task Still(CancellationToken token);
     // None means delivered. Anything else expired before any input was sent.
     // Confirmed: the model chose this step twice in a row, on two fresh images.
     // User input and delivery failures throw.
     Drift TrySend(View previous,View fresh,Step step,uint input,bool confirmed,CancellationToken token);
     // ACEDive's own pointer: on its way to the next target, and put away.
-    void Aim(Point target) { }
-    void Rest() { }
+    void Aim(Point target);
+    void Rest();
 }
 
 internal sealed class ScreenSession(nint panel) : IScreenSession
@@ -350,21 +351,21 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
     private readonly Calm calm=new();
     public async Task Still(CancellationToken token)
     {
-        long start=Environment.TickCount64;
+        long start=Clock.Now;
         calm.Begin();
-        while (!calm.Add(await Task.Run(()=>Desktop.Glance(panel),token),Environment.TickCount64-start))
+        while (!calm.Add(await Task.Run(()=>Desktop.Glance(panel),token),Clock.Now-start))
             await Task.Delay(60,token);
     }
 
     // Moving content never settles, so watch the foreground window, not pixels.
     public async Task Settle(CancellationToken token)
     {
-        long now=Environment.TickCount64, since=now, end=now+1200;
+        long now=Clock.Now, since=now, end=now+1200;
         var last=Desktop.Stage();
         while (now<end)
         {
             await Task.Delay(45,token);
-            now=Environment.TickCount64;
+            now=Clock.Now;
             var stage=Desktop.Stage();
             if (stage==null || stage!=last) { last=stage; since=now; }
             else if (now-since>=120) return;
@@ -373,7 +374,7 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
 
     public async Task<View> Read(Display display,CancellationToken token,Point? inspect=null)
     {
-        long end=Environment.TickCount64+1500;
+        long end=Clock.Now+1500;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -381,7 +382,7 @@ internal sealed class ScreenSession(nint panel) : IScreenSession
                 ? ThroughPanel(p,()=>Desktop.HitAt(p)) : null;
             try { return await Task.Run(()=>Capture(display,token,probe),token); }
             // A window changed hands during the copy. Nothing was observed yet.
-            catch (Unsettled) when (Environment.TickCount64<end) { }
+            catch (Unsettled) when (Clock.Now<end) { }
             await Task.Delay(90,token);
         }
     }

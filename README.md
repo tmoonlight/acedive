@@ -2,7 +2,7 @@
 
 用文字或语音控制 Windows 桌面。你可以让 ACEDive 指出下一步该点哪里，在屏幕上圈画并写下说明，或直接操作应用。支持独立运行，也可以作为 [ACECode](https://github.com/tmoonlight/acecode) 插件使用。
 
-**[下载 Windows x64 版](https://github.com/tmoonlight/acedive/releases/latest)** · [更新日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
+**[下载 Windows 版](https://github.com/tmoonlight/acedive/releases/latest)** · [更新日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
 
 | “指出导出报表的按钮” | “用红圈和箭头标出导出入口” |
 | --- | --- |
@@ -10,7 +10,7 @@
 
 ## 快速开始
 
-1. 准备 Windows x64 和 .NET 8 Desktop Runtime，从 Releases 下载文件名以 `-win-x64.zip` 结尾的安装包。
+1. 从 Releases 下载文件名以 `-win.zip` 结尾的安装包。Windows 8 及更高版本可以直接运行，Windows 7 SP1 需先安装 .NET Framework 4.5 或任一更高的 4.x 版本。32 位和 64 位系统通用，见[系统支持](#系统支持)。
 2. **独立运行**时解压整个 ZIP，打开 `bin/ACEDive.exe`。**作为插件**使用时，在 ACECode 的“插件 → 添加插件”中选择原始 ZIP，再点“打开 ACEDive”。
 3. 右键输入框，选择“预览标注”即可离线体验。要执行任务，先[配置视觉模型](#视觉模型)，再输入任务并按 Enter。语音输入还需[配置语音环境](#语音设置)。
 
@@ -64,7 +64,7 @@ Remove-Item Env:ACECODE_PLUGIN_OPTION_APIKEY -ErrorAction SilentlyContinue
 
 ### Qwen HTTP 服务
 
-在“语音设置”中选择“Qwen3-ASR · HTTP 服务”。自带服务使用 `http://127.0.0.1:8766/v1/audio/transcriptions` 和 `Qwen/Qwen3-ASR-1.7B`。点击“启动本机服务”可提前加载，首次开始听写也会按需启动。关闭听写后服务继续驻留，在相同页面点“停止本机服务”释放模型。该服务需要 .NET 8 ASP.NET Core Runtime 和下方的本机模型环境，默认只监听本机，无需 API Key。启动不会自动开麦。
+在“语音设置”中选择“Qwen3-ASR · HTTP 服务”。自带服务使用 `http://127.0.0.1:8766/v1/audio/transcriptions` 和 `Qwen/Qwen3-ASR-1.7B`。点击“启动本机服务”可提前加载，首次开始听写也会按需启动。关闭听写后服务继续驻留，在相同页面点“停止本机服务”释放模型。该服务随包提供，只需要下方的本机模型环境，默认只监听本机，无需 API Key。启动不会自动开麦。
 
 已有其他 Qwen 服务时，填入它的转写地址、模型 ID 和可选的语音 API Key。使用 OpenAI 兼容表单，发送 WAV 文件、模型名、语言和 JSON 响应格式，从 `text` 读取转写结果。清空地址恢复本机服务。仅本机默认地址会触发内置服务的启动。
 
@@ -92,9 +92,20 @@ Qwen 本机进程和自带 HTTP 服务无需运行 Whisper 网关。选择 Whisp
 
 程序在输入前复核目标位置、落点附近的画面、前台窗口、输入焦点和用户操作。任务执行中移动鼠标或按键会让出控制并结束任务，仅指路时不受影响。请在清晰可见的桌面使用。切换显示器、远程桌面、权限级别更高的应用和部分硬件加速窗口可能影响识别。停止会取消后续动作，已发送的输入无法撤回。
 
+## 系统支持
+
+程序按 .NET Framework 4.5 编译，不附带第三方库，也不需要另装 .NET 运行时。4.5 到 4.8.1 之间装了哪个都能用。目前在 Windows 11 和 .NET Framework 4.8.1 上实际验证，包括 32 位进程。更早的系统按公开接口的差异做了处理，还没有逐一实测。
+
+| 功能 | 需要 |
+| --- | --- |
+| 输入、点击、指路、画图、账号登录 | Windows 7 SP1 或更高 |
+| 截图时完全排除 ACEDive 自己的窗口，操作时显示蓝色指针 | Windows 10 2004 或更高。更早的系统在截图里用灰块盖住自己的窗口，不显示指针 |
+| 每块屏幕按各自的缩放显示 | Windows 10 1607 和 .NET Framework 4.6.2 或更高。更早时跟随主屏缩放，点击位置不受影响 |
+| 语音听写 | 64 位 Windows，以及 WhisperLocal 提供的 Silero 库 |
+
 ## 构建与离线测试
 
-在 Windows x64 上安装 PowerShell 7 和 .NET 8 SDK，进入源码目录执行以下命令。
+在 Windows 上安装 PowerShell 7 和 .NET 8 SDK，进入源码目录执行以下命令。首次构建会从 nuget.org 取微软的 .NET Framework 4.5 参考程序集，只在编译时使用。
 
 ```powershell
 ./build.ps1
@@ -102,7 +113,14 @@ dotnet run --project tests -c Release
 ./tests/package.ps1
 ```
 
-安装包生成在 `dist/ACEDive-<版本>-win-x64.zip`。版本取自 `src/ACEDive.csproj`，构建时会校验插件清单、语音程序和服务的版本。
+窗口测试会弹出测试窗口并占用键盘焦点，需要在有画面的桌面上运行，远程桌面最小化时截屏会失败。
+
+```powershell
+./tests/bin/Release/ACEDive.Tests.exe .artifacts/ui
+./tests/bin/Release/ACEDive.Tests.exe .artifacts/ui --settings
+```
+
+安装包生成在 `dist/ACEDive-<版本>-win.zip`。版本取自 `Directory.Build.props`，构建时会校验插件清单和每个程序的版本。
 
 以上测试使用模拟视觉响应和随机回环端口上的模拟识别器，不需要模型密钥。安装 Python 后还可以运行 `python -I -S tests/worker_protocol.py` 验证语音进程通信。
 

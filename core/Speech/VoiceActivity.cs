@@ -95,5 +95,5 @@ internal sealed class VoiceActivity
         return period;
     }
 
-    public void End()=>Array.Clear(periods);
+    public void End()=>Array.Clear(periods,0,periods.Length);
 }

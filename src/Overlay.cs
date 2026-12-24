@@ -113,8 +113,8 @@ internal sealed class Overlay : Window
         tag.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
         double tw=tag.DesiredSize.Width,th=tag.DesiredSize.Height;
         double ty=dy==1 ? py+38 : py-38-th;
-        Place(tag,Math.Clamp(dx==1?px:px-tw,4,Math.Max(4,ActualWidth-tw-4)),
-            Math.Clamp(ty,4,Math.Max(4,ActualHeight-th-4)));
+        Place(tag,Num.Clamp(dx==1?px:px-tw,4,Math.Max(4,ActualWidth-tw-4)),
+            Num.Clamp(ty,4,Math.Max(4,ActualHeight-th-4)));
     }
 
     private void Paint(Mark mark,double sx,double sy)
@@ -138,8 +138,8 @@ internal sealed class Overlay : Window
             };
             text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
             text.CornerRadius=new CornerRadius(Math.Min(24,text.DesiredSize.Height/2));
-            Canvas.SetLeft(text,Math.Clamp(from.X,4,Math.Max(4,ActualWidth-text.DesiredSize.Width-4)));
-            Canvas.SetTop(text,Math.Clamp(from.Y,4,Math.Max(4,ActualHeight-text.DesiredSize.Height-4)));
+            Canvas.SetLeft(text,Num.Clamp(from.X,4,Math.Max(4,ActualWidth-text.DesiredSize.Width-4)));
+            Canvas.SetTop(text,Num.Clamp(from.Y,4,Math.Max(4,ActualHeight-text.DesiredSize.Height-4)));
             canvas.Children.Add(text);
             return;
         }

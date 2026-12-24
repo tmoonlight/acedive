@@ -6,7 +6,7 @@ internal sealed class Talk(Func<long>? clock=null)
 {
     private const int Kept=3;
     private static readonly TimeSpan Fresh=TimeSpan.FromMinutes(10);
-    private readonly Func<long> now=clock ?? (()=>Environment.TickCount64);
+    private readonly Func<long> now=clock ?? (()=>Clock.Now);
     private readonly List<(long At,string Asked,string Answered)> turns=[];
 
     internal void Add(string asked,string answered)

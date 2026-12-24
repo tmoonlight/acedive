@@ -37,8 +37,8 @@ internal sealed class Segments(Action onset,Action<short[]> submit,Action reset,
             // Soft consonants may not produce five high scores within 224 ms.
             // Accumulate speech evidence over 480 ms, never trigger on raw volume.
             weak=((weak<<1) | (probability>=.30f?1u:0u)) & 0x7fff;
-            bool strong=(evidence&1)!=0 && System.Numerics.BitOperations.PopCount(evidence)>=StartFrames;
-            bool sustained=(weak&1)!=0 && System.Numerics.BitOperations.PopCount(weak)>=8;
+            bool strong=(evidence&1)!=0 && Num.Bits(evidence)>=StartFrames;
+            bool sustained=(weak&1)!=0 && Num.Bits(weak)>=8;
             if (!strong && !sustained && !secondary) return;
             idleFrames=0;
             speaking=true;

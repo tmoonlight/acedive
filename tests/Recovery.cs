@@ -35,7 +35,7 @@ internal static partial class Tests
 
     // The popup has no EnumWindows entry. Only the extra point probe can
     // observe it. A new model response must choose the actual dispatch point.
-    sealed class PopupScenario : IScreenSession, IBrain
+    sealed class PopupScenario : Plain, IScreenSession, IBrain
     {
         internal readonly List<Point?> Probes=[];
         internal readonly List<string> History=[];

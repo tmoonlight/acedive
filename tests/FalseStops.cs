@@ -12,7 +12,7 @@ using ACEDive;
 // 发出前的判定直接调用正式代码的 View.Check，这里只提供窗口现状。
 internal static partial class Tests
 {
-    sealed class Scene : IScreenSession, IBrain
+    sealed class Scene : Plain, IScreenSession, IBrain
     {
         internal static readonly Rectangle Area=new(0,0,1200,800);
         internal static readonly Point Spot=new(600,400);

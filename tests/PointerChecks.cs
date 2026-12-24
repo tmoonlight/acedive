@@ -14,7 +14,7 @@ internal static partial class Tests
     [DllImport("user32")] private static extern nint GetWindow(nint h,uint relation);
 
     // 转给合成画面，另外按先后记下指针和截图、发送的次序。
-    sealed class Watched(Scene scene) : IScreenSession
+    sealed class Watched(Scene scene) : Plain, IScreenSession
     {
         internal readonly List<string> Order=[];
         public Display Current()=>scene.Current();
@@ -30,7 +30,7 @@ internal static partial class Tests
             Order.Add(step.Action);
             return scene.TrySend(before,fresh,step,input,confirmed,token);
         }
-        public void Aim(Point target)=>Order.Add($"指向{target.X},{target.Y}");
+        public override void Aim(Point target)=>Order.Add($"指向{target.X},{target.Y}");
     }
 
     static async Task PointerChecks()

@@ -16,7 +16,7 @@ internal static class Keys
     // Virtual keys in the order they go down. Null when the name is unknown.
     internal static ushort[]? Read(string text)
     {
-        var parts=text.Split('+',StringSplitOptions.TrimEntries);
+        var parts=text.Split('+').Select(part=>part.Trim()).ToArray();
         var result=new List<ushort>();
         for (int i=0; i<parts.Length; i++)
         {
@@ -31,10 +31,10 @@ internal static class Keys
     private static ushort? Final(string name,bool held)
     {
         if (Named.TryGetValue(name,out ushort key)) return key;
-        if (name.Length is 2 or 3 && name[0] is 'F' or 'f' && int.TryParse(name.AsSpan(1),out int f) && f is >= 1 and <= 12)
+        if (name.Length is 2 or 3 && name[0] is 'F' or 'f' && int.TryParse(name[1..],out int f) && f is >= 1 and <= 12)
             return (ushort)(111+f);
         // A character on its own is text, not a key.
-        return held && name.Length==1 && char.IsAsciiLetterOrDigit(name[0]) ? char.ToUpperInvariant(name[0]) : null;
+        return held && name.Length==1 && name[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' ? char.ToUpperInvariant(name[0]) : null;
     }
 
     // Navigation keys share scan codes with the numeric keypad.

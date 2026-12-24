@@ -18,7 +18,7 @@ internal static class Program
     {
         try
         {
-            using var http = Vision.CreateHttp();
+            using var http = Web.CreateHttp();
             string message = await Probe.Run(Profiles.Resolve(Preferences.Load().Model), new Vision(http), default);
             Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", ok = true, message }));
             return 0;
@@ -49,6 +49,8 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        Web.Prepare();
+        Child.KeepOwnPipes();
         if (args is ["--login"]) return SignIn().GetAwaiter().GetResult();
         if (args is ["--probe"]) return Check().GetAwaiter().GetResult();
         if (args is ["--speech-settings"])
@@ -60,9 +62,8 @@ internal static class Program
         }
         bool mcp = args is ["--mcp"];
         if (!mcp && args is not ([] or ["--panel"])) return 64;
-        Trace.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "ACEDive", "timing.log");
-        using var http = Vision.CreateHttp();
+        Trace.FileName = Path.Combine(Files.Local, "ACEDive", "timing.log");
+        using var http = Web.CreateHttp();
         var app = new Application { ShutdownMode = mcp ? ShutdownMode.OnExplicitShutdown : ShutdownMode.OnLastWindowClose };
         var companion = new Companion(new Vision(http));
         if (mcp) _ = Task.Run(() => Mcp.Serve(app, companion));

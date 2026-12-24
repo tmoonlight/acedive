@@ -88,9 +88,9 @@ public partial class Panel : Window
         try
         {
             var display=Display.AtPointer().Area;
-            var dpi=System.Windows.Media.VisualTreeHelper.GetDpi(this);
-            Desktop.SetWindowPos(handle,-1,display.Left+(display.Width-(int)Math.Round(Width*dpi.DpiScaleX))/2,
-                display.Top+(int)Math.Round(2*dpi.DpiScaleY),0,0,0x11);
+            double scale=Dpi.Of(this);
+            Desktop.SetWindowPos(handle,-1,display.Left+(display.Width-(int)Math.Round(Width*scale))/2,
+                display.Top+(int)Math.Round(2*scale),0,0,0x11);
         }
         catch (DiveError) { Left=(SystemParameters.WorkArea.Width-Width)/2; Top=2; }
     }
@@ -185,14 +185,14 @@ public partial class Panel : Window
     {
         Hint.Text=message;
         VoiceText.Text=message;
-        dismissAt=Environment.TickCount64+milliseconds;
+        dismissAt=Clock.Now+milliseconds;
         timer.Start();
         UpdateAction();
     }
 
     internal void UpdateLevel(int level)
     {
-        var strength=Math.Clamp(level,0,100)/100.0;
+        var strength=Num.Clamp(level,0,100)/100.0;
         LevelLeft.Height=3+strength*6;
         LevelCenter.Height=3+strength*12;
         LevelRight.Height=3+strength*8;
@@ -252,7 +252,7 @@ public partial class Panel : Window
             startingVoice=true;
             State="starting_voice";
             // CUDA and the model weights are initialized before opening the recording device.
-            voiceStartDeadline=Environment.TickCount64+95000;
+            voiceStartDeadline=Clock.Now+95000;
             ResetHint();
             // Let WPF draw the in-place spinner before starting the speech process.
             await Dispatcher.Yield(DispatcherPriority.Background);
@@ -302,7 +302,7 @@ public partial class Panel : Window
         System.Drawing.Point? place=step.Place is { } p ? view.Image.Map(p,view.Bounds) : null;
         reply=new Reply(words,view.Bounds,place);
         reply.Display();
-        replyUntil=Environment.TickCount64+(step.Action=="ask" ? 90000 : Reply.Duration(words));
+        replyUntil=Clock.Now+(step.Action=="ask" ? 90000 : Reply.Duration(words));
         timer.Start();
     }
 
@@ -334,11 +334,11 @@ public partial class Panel : Window
                     new("text",[new(x-75,y+65)],"black","ACEDive",20)
                 ]
             };
-            var scene=new View(new Target(handle,(uint)Environment.ProcessId,"",""),r,0,
+            var scene=new View(new Target(handle,Desktop.Own,"",""),r,0,
                 new Frame(r.Width,r.Height,[]),0);
             marker=new Overlay(scene,sample);
             marker.Display();
-            dismissAt=Environment.TickCount64+5000;
+            dismissAt=Clock.Now+5000;
             timer.Start();
         }
         catch(Exception ex) { HideMarker(); Notice(Program.Failure(ex)); }
@@ -397,18 +397,18 @@ public partial class Panel : Window
     private void Tick()
     {
         // It cannot be clicked, so Esc puts it away wherever the focus is.
-        if (reply!=null && (Environment.TickCount64>=replyUntil || !Active && Desktop.GetAsyncKeyState(27)<0))
+        if (reply!=null && (Clock.Now>=replyUntil || !Active && Desktop.GetAsyncKeyState(27)<0))
         {
             HideReply();
             if (!Active && dismissAt==0) timer.Stop();
         }
         if (Active && Desktop.GetAsyncKeyState(27)<0) { Stop(); return; }
-        if (startingVoice && Environment.TickCount64>=voiceStartDeadline)
+        if (startingVoice && Clock.Now>=voiceStartDeadline)
         {
             Stop("语音启动超时，请重试");
             return;
         }
-        if (dismissAt>0 && Environment.TickCount64>=dismissAt)
+        if (dismissAt>0 && Clock.Now>=dismissAt)
         {
             if (current!=null) FinishMission();
             HideMarker();
@@ -503,7 +503,7 @@ public partial class Panel : Window
                 State="paused";
                 Hint.Text=step.Label+"，回车继续";
                 VoiceText.Text=step.Label;
-                dismissAt=Environment.TickCount64+90000;
+                dismissAt=Clock.Now+90000;
                 UpdateAction();
                 return;
             }
@@ -516,7 +516,7 @@ public partial class Panel : Window
             if (step.Target!=null) follow=FollowClick.For(view,step);
             m.History.Add("Indicated: "+step.Label);
             Hint.Text=VoiceText.Text=step.Action=="ask" ? "等你回答" : step.Label;
-            dismissAt=Environment.TickCount64+(step.Action=="annotate"?step.Seconds*1000:90000);
+            dismissAt=Clock.Now+(step.Action=="annotate"?step.Seconds*1000:90000);
             UpdateAction();
         }
         catch (Exception ex)

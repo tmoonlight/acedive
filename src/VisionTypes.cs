@@ -65,7 +65,7 @@ internal sealed record Step(string Action, string Label, Point? Target, Size Reg
             return !end.Speaks || end.Value != "" || said.Count == 0 ? end
                 : end with { Value = string.Join("\n", said.Select(s => s.Value)), Place = said[0].Place };
         }
-        return steps[0] with { Then = steps[1..(count < 0 ? steps.Count : count)] };
+        return steps[0] with { Then = steps.GetRange(1, (count < 0 ? steps.Count : count) - 1) };
     }
 
     private static DiveError Invalid() => new("模型未返回有效的指令，请重试");
@@ -159,7 +159,8 @@ internal static class Probe
     public static async Task<string> Run(Model profile, IBrain brain, CancellationToken token)
     {
         using var image = new Bitmap(960, 540);
-        int x = Random.Shared.Next(120, 840), y = Random.Shared.Next(90, 450);
+        var random = new Random();
+        int x = random.Next(120, 840), y = random.Next(90, 450);
         using (var g = Graphics.FromImage(image))
         {
             g.Clear(Color.WhiteSmoke);

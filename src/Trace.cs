@@ -17,7 +17,7 @@ internal static class Trace
             lock (gate)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                if (File.Exists(file) && new FileInfo(file).Length>Limit) File.Move(file,file+".old",true);
+                if (File.Exists(file) && new FileInfo(file).Length>Limit) Files.Replace(file,file+".old");
                 File.AppendAllText(file,DateTime.Now.ToString("MM-dd HH:mm:ss.fff ")+JsonSerializer.Serialize(entry)+"\n");
             }
         }

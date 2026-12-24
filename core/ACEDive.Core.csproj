@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
+    <InternalsVisibleTo Include="ACEDive" />
+    <InternalsVisibleTo Include="ACEDive.Speech" />
+    <InternalsVisibleTo Include="ACEDive.QwenServer" />
+    <InternalsVisibleTo Include="ACEDive.Tests" />
+  </ItemGroup>
+</Project>

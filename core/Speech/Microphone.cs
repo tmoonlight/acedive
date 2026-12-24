@@ -23,7 +23,7 @@ internal static class Microphone
     }
     private const string WinMM="winmm.dll";
     private const int EventCallback=0x50000, Done=1, Bytes=Segments.Frame*sizeof(short);
-    private static readonly int Size=Marshal.SizeOf<Header>();
+    private static readonly int Size=Marshal.SizeOf(typeof(Header));
 
     [DllImport(WinMM)] private static extern int waveInOpen(out nint device,uint index,in Format format,
         nint callback,nint instance,uint flags);
@@ -55,7 +55,8 @@ internal static class Microphone
             for (int i=0;i<headers.Length;i++)
             {
                 nint address=headers[i]=Marshal.AllocHGlobal(Size+Bytes);
-                Marshal.StructureToPtr(new Header { Data=address+Size,Size=Bytes },address,false);
+                // As object: the generic overload is newer than .NET Framework 4.5.
+                Marshal.StructureToPtr((object)new Header { Data=address+Size,Size=Bytes },address,false);
                 Check(waveInPrepareHeader(device,address,Size));
                 prepared++;
                 Check(waveInAddBuffer(device,address,Size));
@@ -64,7 +65,7 @@ internal static class Microphone
             int next=0;
             var buffer=new short[Segments.Frame];
             var frames=new CaptureFrames(receive);
-            long lastData=Environment.TickCount64;
+            long lastData=Clock.Now;
             while (!token.IsCancellationRequested)
             {
                 int wake=WaitHandle.WaitAny(events,4000);
@@ -73,19 +74,19 @@ internal static class Microphone
                 while (!token.IsCancellationRequested)
                 {
                     var address=headers[next];
-                    var h=Marshal.PtrToStructure<Header>(address);
+                    var h=(Header)Marshal.PtrToStructure(address,typeof(Header));
                     if ((h.Flags & Done)==0) break;
                     if (h.Recorded>Bytes || h.Recorded%2!=0) throw new SpeechFault("MIC");
                     int count=(int)h.Recorded/2;
                     if (count>0)
                     {
                         Marshal.Copy(h.Data,buffer,0,count);
-                        lastData=Environment.TickCount64;
+                        lastData=Clock.Now;
                     }
-                    else if (Environment.TickCount64-lastData>=4000) throw new SpeechFault("MIC");
+                    else if (Clock.Now-lastData>=4000) throw new SpeechFault("MIC");
                     Check(waveInAddBuffer(device,address,Size));
                     next=(next+1)%headers.Length;
-                    frames.Add(buffer.AsSpan(0,count));
+                    frames.Add(buffer,0,count);
                 }
             }
         }

@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace ACEDive.Speech;
 
 internal static class Wave
@@ -9,9 +7,9 @@ internal static class Wave
         int bytes=audio.Length*2;
         using var stream=new MemoryStream(44+bytes);
         using var writer=new BinaryWriter(stream);
-        writer.Write("RIFF"u8);
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
         writer.Write(36+bytes);
-        writer.Write("WAVEfmt "u8);
+        writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
         writer.Write(16);
         writer.Write((short)1);
         writer.Write((short)1);
@@ -19,10 +17,21 @@ internal static class Wave
         writer.Write(Segments.Rate*2);
         writer.Write((short)2);
         writer.Write((short)16);
-        writer.Write("data"u8);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
         writer.Write(bytes);
-        writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(audio.AsSpan()));
+        var data=new byte[bytes];
+        Buffer.BlockCopy(audio,0,data,0,bytes);
+        writer.Write(data);
         return stream.ToArray();
+    }
+
+    // The next bytes of the file as samples. The rest of the block stays silent.
+    private static void Fill(Stream stream,short[] block,int bytes)
+    {
+        var data=new byte[bytes];
+        for (int done=0,n; done<bytes; done+=n)
+            if ((n=stream.Read(data,done,bytes-done))==0) throw new EndOfStreamException();
+        Buffer.BlockCopy(data,0,block,0,bytes);
     }
 
     private static int ReadHeader(Stream stream)
@@ -55,7 +64,7 @@ internal static class Wave
         int bytes=ReadHeader(stream);
         if (bytes>60*Segments.Rate*2) throw new SpeechFault("WAV");
         var pcm=new short[bytes/2];
-        stream.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(pcm.AsSpan()));
+        Fill(stream,pcm,bytes);
         return pcm;
     }
 
@@ -68,9 +77,8 @@ internal static class Wave
         {
             token.ThrowIfCancellationRequested();
             var block=new short[Segments.Frame];
-            var bytes=System.Runtime.InteropServices.MemoryMarshal.AsBytes(block.AsSpan());
-            int n=Math.Min(bytes.Length,remaining);
-            stream.ReadExactly(bytes[..n]);
+            int n=Math.Min(block.Length*2,remaining);
+            Fill(stream,block,n);
             remaining-=n;
             receive(block);
         }

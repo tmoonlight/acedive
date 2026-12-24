@@ -3,10 +3,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -18,6 +18,21 @@ using ACEDive;
 internal static partial class Tests
 {
     static int assertions;
+
+    // 旧框架没有不带结果的 TaskCompletionSource。
+    sealed class Signal : TaskCompletionSource<bool> { internal bool TrySetResult()=>TrySetResult(true); }
+
+    static DirectoryInfo TempFolder(string prefix="ACEDive-")=>
+        Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),prefix+Guid.NewGuid().ToString("N")));
+
+    // 合成画面不需要等待，也没有指针。
+    abstract class Plain
+    {
+        public virtual Task Settle(CancellationToken token)=>Task.FromResult(true);
+        public virtual Task Still(CancellationToken token)=>Task.FromResult(true);
+        public virtual void Aim(System.Drawing.Point target) { }
+        public virtual void Rest() { }
+    }
     static void Check(bool condition, string reason)
     {
         if (!condition) throw new Exception(reason);
@@ -72,7 +87,7 @@ internal static partial class Tests
             Check(Panel.ComposerPlaceholder(CultureInfo.GetCultureInfo(name))=="使用ACEDive控制电脑","Chinese composer: "+name);
         foreach (string name in new[]{"en-US","en-GB","ja-JP"})
             Check(Panel.ComposerPlaceholder(CultureInfo.GetCultureInfo(name))=="Control your PC with ACEDive","English composer: "+name);
-        Check(Marshal.SizeOf<Input.Native>()==40,"INPUT layout");
+        Check(Marshal.SizeOf(typeof(Input.Native))==(Environment.Is64BitProcess?40:28),"INPUT layout");
         var frame = new Frame(100,100,[1]);
         Check(Step.Parse(Annotate,540,340,true) is {Marks.Count:7,Seconds:15,Writes:false},"multiple marks");
         Reject(()=>Step.Parse(Annotate.Replace("526","560"),540,340,true));
@@ -151,7 +166,7 @@ internal static partial class Tests
         Check(view.Compare(view with {Focus=3},click)==Drift.None,"focus is irrelevant to a click");
         HitChecks(view,click);
         await RecoveryChecks();
-        await Task.WhenAll(FalseStopChecks(),AccountChecks(),PointerChecks(),BatchChecks());
+        await Task.WhenAll(FalseStopChecks(),AccountChecks(),PointerChecks(),BatchChecks(),FoundationChecks());
         await SpeechChecks();
         Check(Input.Build(type,view).Length==4,"Unicode input");
         using var img = new Bitmap(100,100);
@@ -291,10 +306,10 @@ internal static partial class Tests
         var handle=new WindowInteropHelper(fixture).Handle;
         var kind=new System.Text.StringBuilder(256);
         GetClassName(handle,kind,kind.Capacity);
-        var window=new Target(handle,(uint)Environment.ProcessId,kind.ToString(),fixture.Title);
+        var window=new Target(handle,Desktop.Own,kind.ToString(),fixture.Title);
         var session=new FixtureSession(window);
         var shot=await session.Read(session.Current(),default);
-        using var http=Vision.CreateHttp();
+        using var http=Web.CreateHttp();
         var profile=Profiles.Resolve(Profiles.DefaultName);
         Check(profile.Id=="gpt-6.1-terra","Expected gpt-6.1-terra");
         if (recovery)
@@ -367,8 +382,8 @@ internal static partial class Tests
 
     sealed class FixtureMic : IDictation
     {
-        readonly TaskCompletionSource end=new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource Opened=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        readonly Signal end=new();
+        internal readonly Signal Opened=new();
         internal Action? Ready,Started;
         internal Action<string>? Text,Status;
         internal bool Closed;
@@ -387,7 +402,7 @@ internal static partial class Tests
 
     // The test runner need not own the OS foreground. Read only the synthetic HWND,
     // and substitute a counted sink for OS input. Production checks have no test mode.
-    sealed class FixtureSession(Target fixture) : IScreenSession
+    sealed class FixtureSession(Target fixture) : Plain, IScreenSession
     {
         internal int Sent,Reads;
         internal uint Input;
@@ -398,7 +413,7 @@ internal static partial class Tests
         public bool Connected(Display display)=>Current()==display;
         public Task<View> Read(Display display,CancellationToken token,System.Drawing.Point? inspect=null)
         {
-            Check(display==Current() && fixture.Pid==Environment.ProcessId,"unexpected capture");
+            Check(display==Current() && fixture.Pid==Desktop.Own,"unexpected capture");
             Reads++;
             var r = display.Area;
             using var image = new Bitmap(r.Width,r.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
@@ -449,6 +464,34 @@ internal static partial class Tests
         Check(color.R==255 && color.G==255 && color.B==255,"panel leaked into capture: "+color);
         Check(GetWindowDisplayAffinity(handle,out uint affinity) && affinity==0,"release capture exclusion");
         Check(Desktop.WindowFromPoint(p)==handle && panel.IsVisible,"capture must leave panel visible");
+    }
+
+    [DllImport("user32")] private static extern nint SendMessageW(nint h,uint message,nint a,ref System.Drawing.Rectangle rect);
+
+    // 场景：小框被拖到缩放 150% 的屏幕，Windows 发来缩放变化的通知。
+    // 期望：内容跟着放大，代码用来换算像素的比例也一起变。按 4.5 编译的程序在新版框架上默认不跟随，
+    // 要靠 program.config 打开。运行库早于 4.6.2 时不支持，保持主屏比例。
+    static async Task CheckScale(Panel panel)
+    {
+        if (typeof(VisualTreeHelper).GetMethod("GetDpi")==null) { Console.WriteLine("SKIP per-monitor scale: old runtime"); return; }
+        var handle=new WindowInteropHelper(panel).Handle;
+        double normal=Dpi.Of(panel);
+        var home=Desktop.SurfaceBounds(handle);
+        async Task Change(double scale)
+        {
+            int dpi=(int)Math.Round(96*scale);
+            // RECT 是左上右下，借 Rectangle 的四个整数传。
+            var rect=new Rectangle(home.Left,home.Top,home.Left+(int)(267*scale),home.Top+(int)(64*scale));
+            SendMessageW(handle,0x2e0,dpi<<16|dpi,ref rect);
+            await Task.Delay(120);
+        }
+        double bigger=normal+.5;
+        await Change(bigger);
+        var grown=Desktop.SurfaceBounds(handle);
+        double seen=Dpi.Of(panel),width=panel.ActualWidth;
+        await Change(normal);
+        Check(Math.Abs(seen-bigger)<.01 && Math.Abs(grown.Width-267*bigger)<=2 && Math.Abs(width-267)<1,$"scale {normal} -> {seen}, {grown.Width} px, {width} units");
+        Check(Math.Abs(Dpi.Of(panel)-normal)<.01 && Math.Abs(Desktop.SurfaceBounds(handle).Width-home.Width)<=1,"back to the first screen");
     }
 
     static async Task CheckMenuPosition(Panel panel,FrameworkElement source)
@@ -522,7 +565,7 @@ internal static partial class Tests
             await Task.Run(()=>
             {
                 static bool Button(uint flags) =>
-                    SendInput(1,[new Input.Native { Flags=flags }],Marshal.SizeOf<Input.Native>())==1;
+                    SendInput(1,[new Input.Native { Flags=flags }],Marshal.SizeOf(typeof(Input.Native)))==1;
                 if (!Desktop.GetCursorPos(out var now) || now.X!=x || now.Y!=y ||
                     Desktop.WindowFromPoint(now)!=handle || Desktop.GetAsyncKeyState(1)<0 || !Button(2))
                     throw new Exception("drag target changed");
@@ -565,7 +608,7 @@ internal static partial class Tests
         var h=new WindowInteropHelper(fixture).Handle;
         var kind=new System.Text.StringBuilder(256);
         GetClassName(h,kind,kind.Capacity);
-        var target=new Target(h,(uint)Environment.ProcessId,kind.ToString(),fixture.Title);
+        var target=new Target(h,Desktop.Own,kind.ToString(),fixture.Title);
         var fake=new FakeBrain();
         var session=new FixtureSession(target);
         var mic=new FixtureMic();
@@ -581,7 +624,7 @@ internal static partial class Tests
         {
             foreach (string name in new[]{"zh-CN","en-US"})
             {
-                CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo(name);
+                Thread.CurrentThread.CurrentUICulture=CultureInfo.GetCultureInfo(name);
                 panel.Stop();
                 string expected=Panel.ComposerPlaceholder(CultureInfo.CurrentUICulture);
                 Check(panel.Hint.Text==expected && System.Windows.Automation.AutomationProperties.GetName(panel.Goal)==expected,
@@ -592,24 +635,25 @@ internal static partial class Tests
                 var hint=panel.Hint;
                 var text=new FormattedText(hint.Text,CultureInfo.CurrentUICulture,hint.FlowDirection,
                     new Typeface(hint.FontFamily,hint.FontStyle,hint.FontWeight,hint.FontStretch),hint.FontSize,
-                    hint.Foreground,VisualTreeHelper.GetDpi(hint).PixelsPerDip);
+                    hint.Foreground);
                 Check(text.WidthIncludingTrailingWhitespace<=hint.ActualWidth,"untrimmed composer: "+name);
                 Save(panel,Path.Combine(folder,"panel-"+name+".png"));
             }
         }
         finally
         {
-            CultureInfo.CurrentUICulture=culture;
+            Thread.CurrentThread.CurrentUICulture=culture;
             panel.OpenDraft("");
         }
         Check(session.Reads==0 && fake.Calls==0,"never capture on startup");
         Save(panel,Path.Combine(folder,"panel.png"));
         int hidden=0;
         panel.IsVisibleChanged+=(_,_)=>{ if(!panel.IsVisible) hidden++; };
-        await CheckCapture(panel,fixture,target);
+        if (screen) await CheckCapture(panel,fixture,target);
         var corner=fixture.PointToScreen(new System.Windows.Point(20,190));
-        await CheckPointerWindow(h,new Rectangle((int)corner.X,(int)corner.Y,320,240));
+        if (screen) await CheckPointerWindow(h,new Rectangle((int)corner.X,(int)corner.Y,320,240));
         CheckRims(panel,false);
+        await CheckScale(panel);
         await CheckMenuPosition(panel,panel.Goal);
         if (drag) await CheckDrag(panel,folder);
         var panelHandle=new WindowInteropHelper(panel).Handle;
@@ -809,7 +853,6 @@ internal static partial class Tests
         Check(hidden==0,"panel vanished during observation or action review");
         panel.Close();
         fixture.Close();
-        await SpeechWindowChecks(folder);
         Console.WriteLine($"OK {assertions} window assertions");
     }
 
@@ -818,18 +861,31 @@ internal static partial class Tests
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Length>0 && args[0].StartsWith("--child")) return ChildMain(args);
         // 测试绝不读写用户真正的登录。真实模型检查除外，它用用户选好的配置。
-        var accounts=Directory.CreateTempSubdirectory("ACEDive-account-");
+        var accounts=TempFolder("ACEDive-account-");
         if (args is not [_, "--terra" or "--terra-recovery"])
             Account.Shared=new Account(new HttpClient(new Refusing()),accounts.FullName);
         try { return Execute(args); }
         finally { accounts.Delete(true); }
     }
 
+    // 远程桌面最小化或断开时系统不提供画面，截屏一律失败。--no-screen 跳过要截屏的检查，
+    // 只用来先跑其余部分，交付前必须在有画面时完整跑一遍。
+    static bool screen=true;
+
     static int Execute(string[] args)
     {
+        if (args.Contains("--no-screen"))
+        {
+            screen=false;
+            args=args.Where(a=>a!="--no-screen").ToArray();
+            Console.WriteLine("SKIP screen capture checks");
+        }
+        Web.Prepare();
         if (args.Length==0) { Unit().GetAwaiter().GetResult(); return 0; }
         if (args is ["--detector",var samples]) { ActivityReplay(samples); return 0; }
+        if (args is ["--service",var phrase]) { QwenServiceChecks(phrase).GetAwaiter().GetResult(); return 0; }
         if (args is ["--qwen-stop"]) { QwenStopChecks().GetAwaiter().GetResult(); return 0; }
         if (args is ["--surfaces"]) return SurfaceProbe.Run();
         bool live=args.Length==2 && args[1] is "--terra" or "--terra-recovery";
@@ -837,12 +893,12 @@ internal static partial class Tests
         Environment.SetEnvironmentVariable("ACECODE_PLUGIN_OPTION_MODEL",null);
         // A user's guide-only preference must not disable the simulated action
         // tests. Leave the live model tests on their configured profile.
-        var isolated=live ? null : Directory.CreateTempSubdirectory("ACEDive-ui-");
+        var isolated=live ? null : TempFolder("ACEDive-ui-");
         if (isolated!=null) Environment.SetEnvironmentVariable("ACECODE_PLUGIN_DATA",isolated.FullName);
         var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_,_) =>
         {
-            try { if(live) await Live(args[0],args[1]=="--terra-recovery"); else await Ui(args[0],args is [_, "--speech", var file] ? Path.GetFullPath(file) : null,args is [_, "--drag"]); app.Shutdown(); }
+            try { if(live) await Live(args[0],args[1]=="--terra-recovery"); else if (args is [_, "--settings"]) await SpeechWindowChecks(args[0]); else await Ui(args[0],args is [_, "--speech", var file] ? Path.GetFullPath(file) : null,args is [_, "--drag"]); app.Shutdown(); }
             catch (Exception e) { Console.Error.WriteLine(e); app.Shutdown(1); }
         };
         try { return app.Run(); }
